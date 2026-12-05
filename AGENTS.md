@@ -17,9 +17,11 @@ Guía breve para agentes que usan tagman en un proyecto o trabajan en este repo.
 
 ## Trabajar en este repo
 
-- `go test ./...`. Tras un cambio intencional en la salida: `go test ./internal/generator -update`
+- `go test ./...`. Tras un cambio intencional en la salida: `go test ./gen -update`
   y revisa el diff de los `.golden`; luego `go generate ./examples/...`.
-- Flujo: `internal/analysis` (carga, reglas, tags) → `internal/codegen` → `internal/generator` → `cmd/tagman`.
+- Flujo: `internal/analysis` (carga, reglas, tags) → `internal/codegen` → `gen` (la API pública) → `cmd/tagman`.
 - Un código de diagnóstico nunca cambia de significado: agrega uno nuevo en `internal/diag/codes.go`
   y actualiza la tabla del README (un test lo comprueba).
 - Comentarios y mensajes en inglés; documentación en español.
+- La API pública es el runtime (`tagman`, `rules`) y `gen`; un cambio incompatible en ellas se anota
+  en «Cambios incompatibles» del README.

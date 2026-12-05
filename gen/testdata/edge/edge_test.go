@@ -21,7 +21,7 @@ func paths(t *testing.T, err error) []string {
 	}
 	var out []string
 	for _, e := range errs {
-		out = append(out, e.Path+" "+e.Rule)
+		out = append(out, e.Path.String()+" "+e.Rule)
 	}
 	return out
 }

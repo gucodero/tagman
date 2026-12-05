@@ -1,0 +1,83 @@
+{
+  "structs": [
+    {
+      "package": "stale",
+      "name": "A",
+      "fields": [
+        {
+          "name": "Name",
+          "path": "name",
+          "type": "*string",
+          "omitempty": true,
+          "rules": [
+            {
+              "name": "min",
+              "params": [
+                "2"
+              ],
+              "func": "github.com/gucodero/tagman/rules.MinString",
+              "builtin": true,
+              "deref": true
+            }
+          ]
+        },
+        {
+          "name": "Items",
+          "path": "items",
+          "type": "[]stale.Item",
+          "rules": [
+            {
+              "name": "max",
+              "params": [
+                "3"
+              ],
+              "func": "github.com/gucodero/tagman/rules.MaxSlice",
+              "builtin": true
+            }
+          ],
+          "elems": {
+            "type": "stale.Item",
+            "validate": true
+          }
+        },
+        {
+          "name": "Tags",
+          "path": "tags",
+          "type": "map[string][]string",
+          "elems": {
+            "type": "[]string",
+            "elems": {
+              "type": "string",
+              "rules": [
+                {
+                  "name": "lowercase",
+                  "func": "github.com/gucodero/tagman/rules.Lowercase",
+                  "builtin": true
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "validateMethod": true
+    },
+    {
+      "package": "stale",
+      "name": "Item",
+      "fields": [
+        {
+          "name": "SKU",
+          "path": "sku",
+          "type": "string",
+          "rules": [
+            {
+              "name": "required",
+              "func": "github.com/gucodero/tagman/rules.Required",
+              "builtin": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

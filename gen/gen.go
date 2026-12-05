@@ -1,12 +1,22 @@
-// Package generator runs tagman: it analyzes the packages and returns the
-// tagman_gen.go of each, and those to remove.
-package generator
+// Package gen runs tagman as a library, as its command does: it analyzes
+// packages and returns the tagman_gen.go of each, the diagnostics, and a
+// description of what it generated. Other generators, such as netman's, use
+// it to chain their output in memory before writing anything:
+//
+//	res, err := gen.Run(ctx, gen.Config{Dir: dir, Patterns: []string{"./..."}})
+//	if err != nil { ... }      // the environment failed: no go command, cancelled
+//	if !res.OK() { ... }       // problems in the code: res.Diagnostics
+//	next := res.Overlay()      // for the next generator
+//	err = res.Write()
+package gen
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,10 +34,19 @@ const Filename = analysis.Filename
 
 // Config says what to analyze.
 type Config struct {
-	// Dir is the directory in which Patterns are resolved.
+	// Dir is the directory in which Patterns are resolved; "" is the
+	// current one. No patterns means ".".
 	Dir      string
 	Patterns []string
-	Tags     []string
+	// Tags are build tags, added to those of GOFLAGS.
+	Tags []string
+	// Overlay holds files that are not written yet, by absolute path: the
+	// output of a generator that ran before, which tagman sees as if it were
+	// on disk.
+	Overlay map[string][]byte
+	// NoVerify skips compiling the packages with the generated code, for a
+	// caller that compiles once after all of its generators.
+	NoVerify bool
 }
 
 // File is a file that tagman writes, or removes when Source is nil: a
@@ -41,28 +60,74 @@ type File struct {
 
 // Result is the outcome of a run.
 type Result struct {
-	// Files are sorted by path.
+	// Files are sorted by path. They are empty when there are errors.
 	Files []File
-	// Warnings are diagnostics that do not stop generation.
-	Warnings diag.List
+	// Diagnostics are the problems found in the code, errors and warnings,
+	// sorted by position.
+	Diagnostics Diagnostics
+	// Program describes the generated methods; it is nil when there are
+	// errors.
+	Program *Program
 }
 
-// Run analyzes the packages of cfg. Problems in the user's code are returned
-// as a diag.List error.
-func Run(cfg Config) (*Result, error) {
-	prog, diags, err := analysis.Load(analysis.Config{Dir: cfg.Dir, Patterns: cfg.Patterns, Tags: cfg.Tags})
+// OK reports whether there are no errors, so Files can be written.
+func (r *Result) OK() bool { return !r.Diagnostics.HasErrors() }
+
+// Overlay returns the files of r for the Overlay of the next generator: the
+// new sources, and the files to remove as Go files with only their package
+// clause, which the go command reads as empty.
+func (r *Result) Overlay() map[string][]byte {
+	out := make(map[string][]byte, len(r.Files))
+	for _, f := range r.Files {
+		if f.Source != nil {
+			out[f.Path] = f.Source
+		} else if src, err := os.ReadFile(f.Path); err == nil {
+			out[f.Path] = packageClause(src)
+		}
+	}
+	return out
+}
+
+// packageClause returns the package clause of a generated file.
+func packageClause(src []byte) []byte {
+	for line := range bytes.Lines(src) {
+		if name, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("package ")); ok {
+			return fmt.Appendf(nil, "package %s\n", name)
+		}
+	}
+	return nil
+}
+
+// Run analyzes the packages of cfg and generates their files. It returns an
+// error only when it cannot run, as when the go command fails or ctx is
+// cancelled; problems in the code are in the Diagnostics of the Result.
+func Run(ctx context.Context, cfg Config) (*Result, error) {
+	if cfg.Dir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		cfg.Dir = wd
+	}
+	prog, diags, err := analysis.Load(analysis.Config{
+		Context: ctx, Dir: cfg.Dir, Patterns: cfg.Patterns, Tags: cfg.Tags, Overlay: cfg.Overlay,
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err() // go/packages does not always wrap it
+	}
 	if err != nil {
 		return nil, err
 	}
 	diags.Sort()
+	res := &Result{Diagnostics: fromList(diags)}
 	if diags.HasErrors() {
-		return nil, diags
+		return res, nil
 	}
 	byPkg := make(map[*packages.Package][]*analysis.Struct)
 	for _, s := range prog.Structs {
 		byPkg[s.Package] = append(byPkg[s.Package], s)
 	}
-	res := &Result{Warnings: diags}
+	var files []File
 	for _, pkg := range prog.Packages {
 		dir := packageDir(pkg)
 		if dir == "" {
@@ -72,7 +137,7 @@ func Run(cfg Config) (*Result, error) {
 		structs := byPkg[pkg]
 		if len(structs) == 0 {
 			if src, err := os.ReadFile(path); err == nil && analysis.IsGenerated(src) {
-				res.Files = append(res.Files, File{Path: path})
+				files = append(files, File{Path: path})
 			}
 			continue
 		}
@@ -81,17 +146,28 @@ func Run(cfg Config) (*Result, error) {
 			var l diag.List
 			d := l.Report(diag.Internal, token.Position{Filename: path}, "%v", err)
 			d.Details = []string{"this is a bug in tagman; please report it with the code that produces it"}
-			return nil, l
+			res.Diagnostics = append(res.Diagnostics, fromList(l)...)
+			return res, nil
 		}
-		res.Files = append(res.Files, File{Path: path, Source: src, Types: len(structs)})
+		files = append(files, File{Path: path, Source: src, Types: len(structs)})
 	}
-	slices.SortFunc(res.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
-	if vdiags, err := verify(cfg.Dir, prog, res); err != nil {
-		return nil, err
-	} else if vdiags.HasErrors() {
-		vdiags.Sort()
-		return nil, vdiags
+	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	if !cfg.NoVerify {
+		vdiags, err := verify(ctx, cfg.Dir, prog, files)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, err
+		}
+		if vdiags.HasErrors() {
+			vdiags.Sort()
+			res.Diagnostics = append(res.Diagnostics, fromList(vdiags)...)
+			return res, nil
+		}
 	}
+	res.Files = files
+	res.Program = describe(prog.Structs)
 	return res, nil
 }
 
@@ -100,10 +176,15 @@ func Run(cfg Config) (*Result, error) {
 // Validate in the user's code is a wrong use of it, which loading tolerated
 // while the methods did not exist yet. Other errors are left to the build:
 // they may name code that another generator writes later.
-func verify(dir string, prog *analysis.Program, res *Result) (diag.List, error) {
-	overlay := make(map[string][]byte)
+func verify(ctx context.Context, dir string, prog *analysis.Program, files []File) (diag.List, error) {
+	// The overlay of the run, with the files of tagman blanked: those of
+	// packages that no longer get one stay so.
+	overlay := maps.Clone(prog.Overlay)
+	if overlay == nil {
+		overlay = make(map[string][]byte)
+	}
 	generated := make(map[string]bool)
-	for _, f := range res.Files {
+	for _, f := range files {
 		if f.Source != nil {
 			overlay[f.Path] = f.Source
 			generated[f.Path] = true
@@ -124,12 +205,9 @@ func verify(dir string, prog *analysis.Program, res *Result) (diag.List, error) 
 	var paths []string
 	for _, pkg := range prog.Packages {
 		paths = append(paths, pkg.PkgPath)
-		dir := packageDir(pkg)
-		if path := filepath.Join(dir, Filename); dir != "" && !generated[path] && prog.Overlay[path] != nil {
-			overlay[path] = prog.Overlay[path] // a stale file, removed by Write
-		}
 	}
 	pkgs, err := packages.Load(&packages.Config{
+		Context:    ctx,
 		Mode:       packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:        dir,
 		BuildFlags: []string{prog.Tags},
@@ -247,13 +325,4 @@ func writeFile(path string, src []byte) error {
 		_ = os.Remove(tmp.Name())
 	}
 	return err
-}
-
-// AsDiagnostics returns the diagnostics carried by err.
-func AsDiagnostics(err error) (diag.List, bool) {
-	var l diag.List
-	if errors.As(err, &l) {
-		return l, true
-	}
-	return nil, false
 }

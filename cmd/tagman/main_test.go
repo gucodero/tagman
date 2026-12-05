@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,11 +86,56 @@ func TestFlags(t *testing.T) {
 		{[]string{"-explain", "all"}, 0, "TM901  "},
 		{[]string{"-explain", "TM999"}, 2, ""},
 		{[]string{"-check", "-dry-run"}, 2, ""},
+		{[]string{"-json", "-dry-run"}, 2, ""},
+		{[]string{"-inspect", "-dry-run"}, 2, ""},
 		{[]string{"-nope"}, 2, ""},
 	} {
 		code, stdout, _ := runCLI(tt.args...)
 		if code != tt.code || !strings.Contains(stdout, tt.out) {
 			t.Errorf("tagman %s = %d, %q; want %d with %q", strings.Join(tt.args, " "), code, stdout, tt.code, tt.out)
 		}
+	}
+}
+
+func TestJSON(t *testing.T) {
+	dir := module(t)
+	type outcome struct {
+		Version     int
+		OK          bool
+		Diagnostics []struct{ File, Code, Severity, Doc string }
+		Files       []struct {
+			File, Status string
+			Types        int
+		}
+		Program *struct{ Structs []struct{ Name string } }
+	}
+	decode := func(args ...string) (int, outcome) {
+		t.Helper()
+		code, stdout, stderr := runCLI(args...)
+		if stderr != "" {
+			t.Errorf("tagman %v wrote to stderr: %q", args, stderr)
+		}
+		var o outcome
+		if err := json.Unmarshal([]byte(stdout), &o); err != nil {
+			t.Fatalf("tagman %v: %v\n%s", args, err, stdout)
+		}
+		return code, o
+	}
+	if code, o := decode("-json", "-check"); code != 1 || o.OK || len(o.Files) != 1 || o.Files[0].Status != "missing" {
+		t.Errorf("-json -check = %d, %+v", code, o)
+	}
+	if code, o := decode("-inspect"); code != 0 || !o.OK || o.Version != 1 || len(o.Files) != 1 || o.Files[0].Status != "written" ||
+		o.Files[0].File != filepath.Join(dir, "tagman_gen.go") || o.Program == nil || o.Program.Structs[0].Name != "A" {
+		t.Errorf("-inspect = %d, %+v", code, o)
+	}
+	if code, o := decode("-json", "-check"); code != 0 || o.Files[0].Status != "up-to-date" || o.Program != nil {
+		t.Errorf("-json -check after generating = %d, %+v", code, o)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package cli\n\ntype A struct {\n\tX int `validate:\"email\"`\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, o := decode("-json"); code != 1 || o.OK || len(o.Diagnostics) != 1 || o.Diagnostics[0].Code != "TM202" ||
+		o.Diagnostics[0].Severity != "error" || o.Diagnostics[0].File != filepath.Join(dir, "a.go") || o.Diagnostics[0].Doc == "" {
+		t.Errorf("-json with an error = %d, %+v", code, o)
 	}
 }

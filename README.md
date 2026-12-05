@@ -3,7 +3,8 @@
 Validación de structs en Go por **tags** y **generación de código**: sin
 reflection en runtime, y con reglas propias que se escriben como funciones.
 
-> **Estado: primera versión (v0.1, sin publicar).** Forma parte de la familia de
+> **Estado: v0.2, antes de 1.0: la API puede cambiar entre versiones menores**
+> (ver [Cambios incompatibles](#cambios-incompatibles)). Forma parte de la familia de
 > [newman](https://github.com/gucodero/newman) (inyección de dependencias) y
 > [netman](https://github.com/gucodero/netman) (framework HTTP), pero no depende
 > de ninguno.
@@ -37,13 +38,13 @@ directamente:
 func (v SignUp) Validate() error {
 	var errs tagman.Errors
 	if err := rules.Required(v.Email); err != nil {
-		errs.Add("email", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("email")}, "required", nil, err)
 	} else if err := rules.Email(v.Email); err != nil {
-		errs.Add("email", "email", nil, err)
+		errs.Add(tagman.Path{tagman.Field("email")}, "email", nil, err)
 	}
 	...
 	if err := v.Address.Validate(); err != nil {
-		errs.Nested("address", err)
+		errs.Nested(tagman.Path{tagman.Field("address")}, err)
 	}
 	...
 	return errs.Err()
@@ -192,14 +193,26 @@ embebido, una sola vez.
 `Validate` devuelve `nil` o un `tagman.Errors`: un `*tagman.FieldError` por
 campo que falló, con:
 
-- `Path`: la ruta del campo según su nombre JSON (`contacts[1].phone`,
-  `labels[x]`), o el nombre en Go si no tiene;
+- `Path`: la ruta del campo según sus nombres JSON (o el nombre en Go si no
+  tiene), como segmentos: campo, índice o clave de mapa. `Path.String()` la
+  escribe como `contacts[1].phone` o `labels[x]`, y `Path.Pointer()` como JSON
+  Pointer (RFC 6901), `/contacts/1/phone`, que sirve también para claves con
+  `.`, `/` o `]`;
 - `Rule` y `Params`: la regla y sus argumentos tal como están en el tag;
 - `Err`: el error de la regla (`must be a valid email address`).
 
-`errors.As` funciona con ambos tipos. Un framework como netman los convierte en
-una respuesta 422. El código generado no reserva memoria cuando el valor es
-válido (salvo lo que reserve cada regla, como `url`).
+`errors.As` funciona con ambos tipos, y en JSON un `FieldError` es:
+
+```json
+{"path": "contacts[1].phone", "pointer": "/contacts/1/phone", "rule": "required", "message": "is required"}
+```
+
+Un framework como netman los convierte en una respuesta 422. El código
+generado arma las rutas solo cuando un campo falla: no reserva memoria cuando
+el valor es válido (salvo lo que reserve cada regla, como `url`).
+
+En `validate()`, `tagman.Errorf` recibe la ruta escrita como `Path.String()`
+(`"items[2].sku"`); `tagman.ParsePath` hace lo mismo.
 
 ## Línea de comandos
 
@@ -211,6 +224,8 @@ tagman [flags] [packages]
 |---|---|
 | `-check` | no escribe nada; termina con estado 1 si un `tagman_gen.go` falta, está desactualizado o sobra (para CI) |
 | `-dry-run` | imprime los archivos en vez de escribirlos |
+| `-json` | imprime el resultado en JSON por stdout: diagnósticos con código, archivos y su estado |
+| `-inspect` | como `-json`, y además describe los métodos generados: las reglas de cada campo |
 | `-explain TM201` | muestra qué significa un código de diagnóstico; `-explain all` los lista |
 | `-tags a,b` | build tags adicionales, sumados a los de `GOFLAGS` |
 
@@ -224,12 +239,38 @@ los que ya tienen el contenido correcto.
   `tagman_gen.go` es un bug de tagman (TM901), y uno sobre `Validate` en tu
   código, como llamarlo en un tipo que no lo recibe, sale como TM001.
 
+### Como librería: `gen`
+
+[`github.com/gucodero/tagman/gen`](gen/gen.go) corre tagman desde otro
+programa, como hace netman para encadenar sus generadores en memoria:
+
+```go
+res, err := gen.Run(ctx, gen.Config{Dir: dir, Patterns: []string{"./..."}, Overlay: previos})
+if err != nil { ... }    // no se pudo correr: falta go, se canceló ctx
+if !res.OK() { ... }     // problemas en el código: res.Diagnostics
+siguiente := res.Overlay() // los archivos nuevos, sin escribirlos
+err = res.Write()        // o res.Check(), como -check
+```
+
+`Config.Overlay` son archivos que todavía no existen en disco (los de un
+generador anterior), `NoVerify` deja la compilación de prueba para quien
+orquesta, y `res.Program` es lo mismo que imprime `-inspect`. Los
+`Diagnostic` tienen la forma JSON de los de newman.
+
 ### Límites
 
 - Solo se generan structs no genéricos (TM303) de archivos sin build
   constraints ni sufijo de plataforma (TM305): `tagman_gen.go` compila siempre.
 - Los `_test.go` no se analizan.
 - La ruta de un campo con `json:"-"` es su nombre en Go.
+
+## Cambios incompatibles
+
+- **v0.2.0:** `FieldError.Path` pasa de `string` a `tagman.Path`: usa
+  `fe.Path.String()` donde comparabas o imprimías el texto. El código generado
+  por v0.1 no compila con v0.2: corre `go generate` al actualizar.
+  `tagman.Index` y `tagman.Key` ahora devuelven segmentos, y `tagman.Join`
+  pasa a ser el método `Path.Join`.
 
 ## Diagnósticos
 
@@ -279,7 +320,7 @@ signup.go:12:2: tagman: field Age of SignUp: rule email does not accept int (TM2
 
 ```sh
 go test ./...
-go test ./internal/generator -update   # reescribe los .golden tras un cambio intencional
+go test ./gen -update   # reescribe los .golden tras un cambio intencional
 go generate ./examples/...
 ```
 

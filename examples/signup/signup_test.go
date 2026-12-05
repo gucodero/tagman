@@ -58,7 +58,7 @@ func TestErrors(t *testing.T) {
 	type got struct{ path, rule, msg string }
 	var list []got
 	for _, fe := range errs {
-		list = append(list, got{fe.Path, fe.Rule, fe.Err.Error()})
+		list = append(list, got{fe.Path.String(), fe.Rule, fe.Err.Error()})
 	}
 	want := []got{
 		{"email", "email", "must be a valid email address"},

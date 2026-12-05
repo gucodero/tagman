@@ -2,8 +2,10 @@ package analysis
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,11 +54,22 @@ func load(cfg Config, diags *diag.List) (*loaded, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"."}
 	}
-	l := &loaded{tags: TagsFlag(cfg.Dir, cfg.Tags), deps: make(map[string]map[string]bool), overlay: make(map[string][]byte)}
+	if cfg.Context == nil {
+		cfg.Context = context.Background()
+	}
+	l := &loaded{tags: TagsFlag(cfg.Dir, cfg.Tags), deps: make(map[string]map[string]bool), overlay: maps.Clone(cfg.Overlay)}
+	if l.overlay == nil {
+		l.overlay = make(map[string][]byte)
+	}
+	read := func(path string) ([]byte, error) {
+		if src, ok := cfg.Overlay[path]; ok {
+			return src, nil
+		}
+		return os.ReadFile(path)
+	}
+	listMode := packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule
 	meta, err := packages.Load(&packages.Config{
-		Mode:       packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
-		Dir:        cfg.Dir,
-		BuildFlags: []string{l.tags},
+		Context: cfg.Context, Mode: listMode, Dir: cfg.Dir, BuildFlags: []string{l.tags}, Overlay: cfg.Overlay,
 	}, patterns...)
 	if err != nil {
 		return nil, fmt.Errorf("tagman: loading packages: %w", err)
@@ -88,7 +101,7 @@ func load(cfg Config, diags *diag.List) (*loaded, error) {
 			if filepath.Base(f) != Filename {
 				continue
 			}
-			if src, err := os.ReadFile(f); err == nil && IsGenerated(src) {
+			if src, err := read(f); err == nil && IsGenerated(src) {
 				l.overlay[f] = fmt.Appendf(nil, "package %s\n", p.Name)
 			}
 		}
@@ -96,11 +109,9 @@ func load(cfg Config, diags *diag.List) (*loaded, error) {
 	packages.Visit(meta, nil, visit)
 	// The rules of the main module, which tags name without importing their
 	// package: the packages with a //tagman:rule, and what they import.
-	if more := ruleModules(cfg, l.tags, meta, seen); len(more) > 0 {
+	if more := ruleModules(cfg, l.tags, meta, seen, read); len(more) > 0 {
 		extra, err := packages.Load(&packages.Config{
-			Mode:       packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
-			Dir:        cfg.Dir,
-			BuildFlags: []string{l.tags},
+			Context: cfg.Context, Mode: listMode, Dir: cfg.Dir, BuildFlags: []string{l.tags}, Overlay: cfg.Overlay,
 		}, more...)
 		if err != nil {
 			return nil, fmt.Errorf("tagman: loading packages: %w", err)
@@ -118,6 +129,7 @@ func load(cfg Config, diags *diag.List) (*loaded, error) {
 		return strings.Compare(a, b)
 	})
 	pkgs, err := packages.Load(&packages.Config{
+		Context: cfg.Context,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
 			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports,
 		Dir:        cfg.Dir,
@@ -150,7 +162,7 @@ func load(cfg Config, diags *diag.List) (*loaded, error) {
 // ruleModules returns the packages of the main modules of meta, not in seen,
 // with a file that holds a //tagman:rule directive. Only go list runs: the
 // files are searched as text.
-func ruleModules(cfg Config, tags string, meta []*packages.Package, seen map[string]bool) []string {
+func ruleModules(cfg Config, tags string, meta []*packages.Package, seen map[string]bool, read func(string) ([]byte, error)) []string {
 	var patterns []string
 	for _, p := range meta {
 		if p.Module != nil && p.Module.Main && !slices.Contains(patterns, p.Module.Path+"/...") {
@@ -160,7 +172,9 @@ func ruleModules(cfg Config, tags string, meta []*packages.Package, seen map[str
 	if len(patterns) == 0 {
 		return nil
 	}
-	all, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedFiles, Dir: cfg.Dir, BuildFlags: []string{tags}}, patterns...)
+	all, err := packages.Load(&packages.Config{
+		Context: cfg.Context, Mode: packages.NeedName | packages.NeedFiles, Dir: cfg.Dir, BuildFlags: []string{tags}, Overlay: cfg.Overlay,
+	}, patterns...)
 	if err != nil {
 		return nil
 	}
@@ -170,7 +184,7 @@ func ruleModules(cfg Config, tags string, meta []*packages.Package, seen map[str
 			continue
 		}
 		for _, f := range p.GoFiles {
-			if src, err := os.ReadFile(f); err == nil && bytes.Contains(src, []byte(directivePrefix)) {
+			if src, err := read(f); err == nil && bytes.Contains(src, []byte(directivePrefix)) {
 				out = append(out, p.PkgPath)
 				break
 			}

@@ -7,7 +7,7 @@ package dto
 
 import (
 	"github.com/gucodero/tagman"
-	"github.com/gucodero/tagman/internal/generator/testdata/ok/checks"
+	"github.com/gucodero/tagman/gen/testdata/ok/checks"
 	"github.com/gucodero/tagman/rules"
 )
 
@@ -16,9 +16,9 @@ import (
 func (v Base) Validate() error {
 	var errs tagman.Errors
 	if err := rules.Required(v.ID); err != nil {
-		errs.Add("id", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("id")}, "required", nil, err)
 	} else if err := rules.UUID(v.ID); err != nil {
-		errs.Add("id", "uuid", nil, err)
+		errs.Add(tagman.Path{tagman.Field("id")}, "uuid", nil, err)
 	}
 	return errs.Err()
 }
@@ -28,15 +28,15 @@ func (v Base) Validate() error {
 func (v Item) Validate() error {
 	var errs tagman.Errors
 	if err := rules.Required(v.SKU); err != nil {
-		errs.Add("sku", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("sku")}, "required", nil, err)
 	} else if err := rules.LenString(v.SKU, 8); err != nil {
-		errs.Add("sku", "len", []string{"8"}, err)
+		errs.Add(tagman.Path{tagman.Field("sku")}, "len", []string{"8"}, err)
 	}
 	if err := checks.Positive(v.Qty); err != nil {
-		errs.Add("qty", "positive", nil, err)
+		errs.Add(tagman.Path{tagman.Field("qty")}, "positive", nil, err)
 	}
 	if err := v.Price.Validate(); err != nil {
-		errs.Nested("price", err)
+		errs.Nested(tagman.Path{tagman.Field("price")}, err)
 	}
 	return errs.Err()
 }
@@ -47,36 +47,36 @@ func (v Item) Validate() error {
 func (v Order) Validate() error {
 	var errs tagman.Errors
 	if err := v.Base.Validate(); err != nil {
-		errs.Nested("", err)
+		errs.Nested(nil, err)
 	}
 	if err := rules.OneOf(v.Status, "new", "paid"); err != nil {
-		errs.Add("status", "oneof", []string{"new", "paid"}, err)
+		errs.Add(tagman.Path{tagman.Field("status")}, "oneof", []string{"new", "paid"}, err)
 	}
 	if err := rules.RequiredSlice(v.Items); err != nil {
-		errs.Add("items", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("items")}, "required", nil, err)
 	} else if err := rules.MaxSlice(v.Items, 50); err != nil {
-		errs.Add("items", "max", []string{"50"}, err)
+		errs.Add(tagman.Path{tagman.Field("items")}, "max", []string{"50"}, err)
 	} else {
 		for i0, e0 := range v.Items {
 			if err := e0.Validate(); err != nil {
-				errs.Nested(tagman.Index("items", i0), err)
+				errs.Nested(tagman.Path{tagman.Field("items"), tagman.Index(i0)}, err)
 			}
 		}
 	}
 	for k0, e0 := range v.ByID {
 		if e0 != nil {
 			if err := e0.Validate(); err != nil {
-				errs.Nested(tagman.Key("by_id", k0), err)
+				errs.Nested(tagman.Path{tagman.Field("by_id"), tagman.Key(k0)}, err)
 			}
 		}
 	}
 	for i0, e0 := range v.Matrix {
 		if err := rules.MinSlice(e0, 1); err != nil {
-			errs.Add(tagman.Index("matrix", i0), "min", []string{"1"}, err)
+			errs.Add(tagman.Path{tagman.Field("matrix"), tagman.Index(i0)}, "min", []string{"1"}, err)
 		} else {
 			for i1, e1 := range e0 {
 				if err := checks.Between(e1, 1, 9); err != nil {
-					errs.Add(tagman.Index(tagman.Index("matrix", i0), i1), "between", []string{"1", "9"}, err)
+					errs.Add(tagman.Path{tagman.Field("matrix"), tagman.Index(i0), tagman.Index(i1)}, "between", []string{"1", "9"}, err)
 				}
 			}
 		}
@@ -84,55 +84,55 @@ func (v Order) Validate() error {
 	for k0, e0 := range v.Labels {
 		if e0 != "" {
 			if err := rules.MaxString(e0, 20); err != nil {
-				errs.Add(tagman.Key("labels", k0), "max", []string{"20"}, err)
+				errs.Add(tagman.Path{tagman.Field("labels"), tagman.Key(k0)}, "max", []string{"20"}, err)
 			}
 		}
 	}
 	if err := checks.Ratio(v.Ratio, 0.5); err != nil {
-		errs.Add("ratio", "ratio", []string{"0.5"}, err)
+		errs.Add(tagman.Path{tagman.Field("ratio")}, "ratio", []string{"0.5"}, err)
 	}
 	if err := rules.Gte(v.Whole, 1.0); err != nil {
-		errs.Add("whole", "gte", []string{"1"}, err)
+		errs.Add(tagman.Path{tagman.Field("whole")}, "gte", []string{"1"}, err)
 	}
 	if err := checks.Flag(v.Paid, true); err != nil {
-		errs.Add("paid", "flag", []string{"true"}, err)
+		errs.Add(tagman.Path{tagman.Field("paid")}, "flag", []string{"true"}, err)
 	}
 	if err := checks.CodeUint(v.Code); err != nil {
-		errs.Add("code", "code", nil, err)
+		errs.Add(tagman.Path{tagman.Field("code")}, "code", nil, err)
 	}
 	if err := rules.Required(v.Name); err != nil {
-		errs.Add("name", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("name")}, "required", nil, err)
 	} else if v.Name != nil {
 		if err := rules.MinString(*v.Name, 2); err != nil {
-			errs.Add("name", "min", []string{"2"}, err)
+			errs.Add(tagman.Path{tagman.Field("name")}, "min", []string{"2"}, err)
 		}
 	}
 	if v.Note != nil {
 		if err := rules.MaxString(*v.Note, 140); err != nil {
-			errs.Add("note", "max", []string{"140"}, err)
+			errs.Add(tagman.Path{tagman.Field("note")}, "max", []string{"140"}, err)
 		}
 	}
 	if v.Parent != nil {
 		if err := v.Parent.Validate(); err != nil {
-			errs.Nested("parent", err)
+			errs.Nested(tagman.Path{tagman.Field("parent")}, err)
 		}
 	}
 	for i0, e0 := range v.Fixed {
 		if err := e0.Validate(); err != nil {
-			errs.Nested(tagman.Index("fixed", i0), err)
+			errs.Nested(tagman.Path{tagman.Field("fixed"), tagman.Index(i0)}, err)
 		}
 	}
 	if err := v.Total.Validate(); err != nil {
-		errs.Nested("total", err)
+		errs.Nested(tagman.Path{tagman.Field("total")}, err)
 	}
 	if err := rules.Required(v.NoJSON); err != nil {
-		errs.Add("NoJSON", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("NoJSON")}, "required", nil, err)
 	}
 	if err := checks.CodeString(v.Ref); err != nil {
-		errs.Add("Ref", "code", nil, err)
+		errs.Add(tagman.Path{tagman.Field("Ref")}, "code", nil, err)
 	}
 	if err := v.validate(); err != nil {
-		errs.Nested("", err)
+		errs.Nested(nil, err)
 	}
 	return errs.Err()
 }
@@ -143,13 +143,13 @@ func (v Wrapper) Validate() error {
 	var errs tagman.Errors
 	if v.Order != nil {
 		if err := v.Order.Validate(); err != nil {
-			errs.Nested("Order", err)
+			errs.Nested(tagman.Path{tagman.Field("Order")}, err)
 		}
 	}
 	for k0, e0 := range v.Many {
 		for i1, e1 := range e0 {
 			if err := e1.Validate(); err != nil {
-				errs.Nested(tagman.Index(tagman.Key("Many", k0), i1), err)
+				errs.Nested(tagman.Path{tagman.Field("Many"), tagman.Key(k0), tagman.Index(i1)}, err)
 			}
 		}
 	}
