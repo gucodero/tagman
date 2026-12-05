@@ -3,36 +3,132 @@
 Validación de structs en Go por **tags** y **generación de código**: sin
 reflection en runtime, y con reglas propias que se escriben como funciones.
 
-> **Estado: en diseño.** Este README describe la API acordada; todavía no hay
-> código. Forma parte de la familia de [newman](https://github.com/gucodero/newman)
-> (inyección de dependencias) y [netman](https://github.com/gucodero/netman)
-> (framework HTTP), pero no depende de ninguno.
+> **Estado: primera versión (v0.1, sin publicar).** Forma parte de la familia de
+> [newman](https://github.com/gucodero/newman) (inyección de dependencias) y
+> [netman](https://github.com/gucodero/netman) (framework HTTP), pero no depende
+> de ninguno.
 
 ## Cómo se ve
 
 ```go
-type CreateUserBody struct {
-	Email string `json:"email"  validate:"required,email"`
-	Age   int    `json:"age"    validate:"between=18 120"`
-	TaxID string `json:"tax_id" validate:"required,cuit"`
+//go:generate go run github.com/gucodero/tagman/cmd/tagman
+
+type SignUp struct {
+	Email    string    `json:"email"    validate:"required,email"`
+	Name     string    `json:"name"     validate:"required,min=2,max=80"`
+	Age      int       `json:"age"      validate:"gte=18,lte=120"`
+	TaxID    string    `json:"tax_id"   validate:"required,cuit"`
+	Plan     Plan      `json:"plan"     validate:"oneof=free pro 'pro plus'"`
+	Website  *string   `json:"website"  validate:"omitempty,url"`
+	Tags     []string  `json:"tags"     validate:"max=5,dive,required,lowercase"`
+	Address  Address   `json:"address"`
+	Contacts []Contact `json:"contacts" validate:"min=1"`
 }
 
 // Reglas entre campos: opcional, se llama después de las de los tags.
-func (b CreateUserBody) validate() error { ... }
+func (s SignUp) validate() error { ... }
 ```
+
+`go generate` escribe un `tagman_gen.go` en cada paquete con un método
+`Validate() error` por struct. El código generado llama a cada regla
+directamente:
+
+```go
+func (v SignUp) Validate() error {
+	var errs tagman.Errors
+	if err := rules.Required(v.Email); err != nil {
+		errs.Add("email", "required", nil, err)
+	} else if err := rules.Email(v.Email); err != nil {
+		errs.Add("email", "email", nil, err)
+	}
+	...
+	if err := v.Address.Validate(); err != nil {
+		errs.Nested("address", err)
+	}
+	...
+	return errs.Err()
+}
+```
+
+El ejemplo completo, con su test, está en [`examples/signup`](examples/signup).
+
+## Instalación
 
 ```sh
-go run github.com/gucodero/tagman/cmd/tagman ./...
+go get github.com/gucodero/tagman
 ```
 
-tagman escribe un `tagman_gen.go` en cada paquete con un método
-`Validate() error` por struct. El código generado llama a cada regla
-directamente, por ejemplo `Between(b.Age, 18, 120)`.
+Y en cada paquete con structs a validar (o una sola vez con `./...`):
+
+```go
+//go:generate go run github.com/gucodero/tagman/cmd/tagman
+```
+
+## Tags
+
+La sintaxis es la de [go-playground/validator](https://github.com/go-playground/validator),
+en el subconjunto que tagman implementa:
+
+- Las reglas se separan con comas y se aplican **en orden, hasta la primera
+  que falla**: `required,email` no informa "email inválido" de un campo vacío.
+- Los argumentos van después de `=`, separados por espacios; las comillas
+  simples agrupan uno con espacios: `oneof=free pro 'pro plus'`.
+- `omitempty`, al principio, salta las demás reglas si el valor es el vacío
+  (`""`, `0`, `false`, `nil`, o un slice o mapa sin elementos).
+- `dive` aplica las reglas que siguen a cada elemento de un slice, array o
+  mapa: `max=5,dive,required,lowercase` limita la lista y valida cada
+  etiqueta. Se puede repetir para slices de slices, y `omitempty` puede ir
+  justo después de `dive`.
+- `validate:"-"` deja el campo fuera, también de la validación anidada.
+
+Las reglas que no aplican al tipo de un campo, los argumentos que no encajan y
+los tags mal escritos son errores **al generar**, con `archivo:línea:columna`,
+no en producción.
+
+### Structs anidados
+
+Un campo cuyo tipo tiene `Validate() error` (generado o escrito a mano) se
+valida sin tag: directo, a través de un puntero (si no es `nil`), y en cada
+elemento de un slice, array o mapa. Un struct sin tags que contiene otro a
+validar también recibe su `Validate`.
+
+Un campo embebido sin nombre JSON aporta sus campos al struct de afuera, como
+en `encoding/json`: sus errores no llevan prefijo.
+
+### Punteros
+
+Una regla se aplica a lo que apunta un puntero, salvo que acepte el puntero
+mismo: `required` en un `*string` exige que no sea `nil`, y `min=2` en el mismo
+campo mide el texto (si el puntero es `nil` no se llama).
+
+## Reglas incluidas
+
+Están en [`rules`](rules/rules.go), escritas como cualquier regla propia. Los
+tipos con nombre (`type Plan string`) se aceptan igual que su tipo base.
+
+| Regla | Acepta | Qué exige |
+|---|---|---|
+| `required` | comparables, slices, mapas | que no sea el valor vacío; slices y mapas con elementos |
+| `min=n`, `max=n` | números | `n` como mínimo / máximo |
+| | strings | `n` caracteres (runas) como mínimo / máximo |
+| | slices, mapas | `n` elementos como mínimo / máximo |
+| `len=n` | strings, slices, mapas | exactamente `n` caracteres o elementos |
+| `gt`, `gte`, `lt`, `lte` `=n` | números | mayor, mayor o igual, menor, menor o igual que `n` |
+| `eq=x`, `ne=x` | comparables con literal | igual / distinto de `x` |
+| `oneof=a b …` | comparables con literal | uno de los valores |
+| `email` | strings | dirección como `ana@example.com`, sin nombre visible |
+| `url` | strings | URL absoluta con esquema y host |
+| `uuid` | strings | UUID en forma canónica (`8-4-4-4-12` hex) |
+| `ip` | strings | IPv4 o IPv6 |
+| `alpha`, `alphanum`, `numeric` | strings | solo letras; letras y dígitos; número decimal (`-3.14`) |
+| `lowercase`, `uppercase` | strings | sin mayúsculas / sin minúsculas |
+| `contains=s`, `startswith=s`, `endswith=s` | strings | contiene, empieza o termina con `s` |
 
 ## Reglas propias
 
 Una regla es una función con la directiva `//tagman:rule`. Su primer parámetro
-es el valor del campo y los demás, los argumentos del tag:
+es el valor del campo y los demás, los argumentos del tag (strings, números o
+booleanos); devuelve `nil` si el valor pasa:
 
 ```go
 //tagman:rule cuit
@@ -42,24 +138,116 @@ func CUIT(v string) error { ... }
 func Between(v, min, max int) error { ... }
 ```
 
-Al generar, tagman comprueba que la regla existe, que su primer parámetro
-acepta el tipo del campo y que los argumentos del tag (`18 120`) encajan con
-los demás parámetros. Un error ahí se reporta con `archivo:línea:columna` antes
-de compilar, no en producción.
+```go
+Age int `validate:"between=18 120"` // Between(v.Age, 18, 120)
+```
 
-Las reglas incluidas (`required`, `email`, `min`, `max`, `oneof`…) se escriben
-igual, en un paquete de funciones: no hay dos mecanismos.
+- Pueden ser **genéricas**: `func Positive[T rules.Number](v T) error`.
+- Varias funciones pueden declarar **la misma regla** para tipos distintos;
+  tagman elige la única que acepta el tipo del campo (así se escriben `min` y
+  `max`). Si son varias, es un error (TM203).
+- Se usan desde cualquier paquete que tagman cargue en la misma ejecución
+  (`tagman ./...`); las no exportadas, solo en su paquete.
+- No pueden llamarse como una regla incluida (TM103).
+
+## Reglas entre campos: `validate()`
+
+Un método `validate() error` en el struct se llama al final de `Validate`,
+después de los campos. Para señalar un campo, devuelve un `*tagman.FieldError`
+con `tagman.Errorf` o, para varios, un `tagman.Errors`:
+
+```go
+func (t Trial) validate() error {
+	if !t.End.After(t.Start) {
+		return tagman.Errorf("end", "must be after start")
+	}
+	return nil
+}
+```
+
+Un struct con tags no puede declarar `Validate` (TM301): para lo que los tags
+no expresan está `validate`.
+
+## Errores
+
+`Validate` devuelve `nil` o un `tagman.Errors`: un `*tagman.FieldError` por
+campo que falló, con:
+
+- `Path`: la ruta del campo según su nombre JSON (`contacts[1].phone`,
+  `labels[x]`), o el nombre en Go si no tiene;
+- `Rule` y `Params`: la regla y sus argumentos tal como están en el tag;
+- `Err`: el error de la regla (`must be a valid email address`).
+
+`errors.As` funciona con ambos tipos. Un framework como netman los convierte en
+una respuesta 422. El código generado no reserva memoria cuando el valor es
+válido (salvo lo que reserve cada regla, como `url`).
+
+## Línea de comandos
+
+```
+tagman [flags] [packages]
+```
+
+| Flag | Qué hace |
+|---|---|
+| `-check` | no escribe nada; termina con estado 1 si un `tagman_gen.go` falta, está desactualizado o sobra (para CI) |
+| `-dry-run` | imprime los archivos en vez de escribirlos |
+| `-explain TM201` | explica un código de diagnóstico; `-explain all` los lista |
+| `-tags a,b` | build tags adicionales |
+
+Sin paquetes usa el directorio actual. tagman borra los `tagman_gen.go` que ya
+no tienen tipos que validar (solo los que generó, por su cabecera). Mientras
+analiza carga los paquetes con el build tag `tagmangen`, que excluye los
+archivos generados: un `tagman_gen.go` desactualizado no rompe la generación.
+
+## Diagnósticos
+
+Los problemas se informan como los del compilador, con un código estable:
+
+```
+signup.go:12:2: tagman: field Age of SignUp: rule email does not accept int (TM202)
+	rules.Email accepts ~string
+```
+
+<!-- diagnostics:begin -->
+| Código | Qué pasa |
+|---|---|
+| TM001 | El código no compila |
+| TM002 | Ningún paquete coincide con los patrones |
+| TM003 | No se pudo cargar github.com/gucodero/tagman/rules |
+| TM101 | Una función //tagman:rule tiene una firma inválida |
+| TM102 | Directiva //tagman mal escrita o fuera de lugar |
+| TM103 | Una regla propia usa el nombre de una regla incluida |
+| TM201 | Regla desconocida en un tag |
+| TM202 | Ninguna función de la regla acepta el tipo del campo |
+| TM203 | Varias funciones de la regla aceptan el tipo del campo |
+| TM204 | Los argumentos del tag no encajan con la regla |
+| TM205 | Tag validate mal escrito |
+| TM301 | El struct ya declara Validate |
+| TM302 | El método validate tiene una firma inválida |
+| TM303 | Struct genérico con tags validate |
+| TM901 | Error interno de tagman |
+<!-- diagnostics:end -->
 
 ## Decisiones
 
-- **Sintaxis de [go-playground/validator](https://github.com/go-playground/validator)**
-  (`required`, `min=1`, `oneof=a b`), que la mayoría de desarrolladores y
+- **Sintaxis de go-playground/validator**, que la mayoría de desarrolladores y
   agentes ya conocen, en un subconjunto que crece con las reglas.
 - **Una sola forma de hacer cada cosa:** tags para los campos, `validate()` para
-  las reglas entre campos y `//tagman:rule` para extender.
-- **Errores por campo:** `tagman.Errors`, con la ruta del campo según su nombre
-  JSON (`items[2].email`), la regla y sus parámetros. Un framework como netman
-  los convierte en una respuesta 422.
+  las reglas entre campos y `//tagman:rule` para extender. Las reglas incluidas
+  usan el mismo mecanismo que las propias.
+- **Errores al generar, no en runtime:** una regla que no existe o no aplica al
+  tipo del campo no compila la validación.
+- **Sin reflection:** el código generado es Go plano que se puede leer,
+  depurar y medir.
+
+## Desarrollo
+
+```sh
+go test ./...
+go test ./internal/generator -update   # reescribe los .golden tras un cambio intencional
+go generate ./examples/...
+```
 
 ## Licencia
 

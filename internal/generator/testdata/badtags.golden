@@ -1,0 +1,23 @@
+badtags.go:18:2: tagman: field Unknown of Tags: unknown rule requird (TM201)
+	did you mean required?
+badtags.go:19:2: tagman: field Mismatch of Tags: rule email does not accept int (TM202)
+	rules.Email accepts ~string
+badtags.go:20:2: tagman: field Ambig of Tags: 2 functions of rule twice accept string (TM203)
+	badtags.TwiceString at badtags.go:7:6
+	badtags.TwiceAny at badtags.go:10:6
+badtags.go:21:2: tagman: field Count of Tags: min: takes 1 argument, got 0 (TM204)
+badtags.go:22:2: tagman: field Few of Tags: level=1 x: argument 2: "x" is not a boolean (true or false) (TM204)
+badtags.go:23:2: tagman: field NotInt of Tags: level=1 x yes: takes 2 arguments, got 3 (TM204)
+badtags.go:23:2: tagman: field NotInt of Tags: min=abc: argument 1: "abc" is not a valid int (TM204)
+badtags.go:24:2: tagman: field Overflow of Tags: min=300: argument 1: "300" is not a valid int8 (TM204)
+badtags.go:25:2: tagman: field Empty of Tags: invalid tag validate:"": the tag is empty; remove it, or write validate:"-" to leave the field out (TM205)
+badtags.go:26:2: tagman: field Spaces of Tags: invalid tag validate:"required, email": rule 2 is empty or has spaces around its name: " email" (TM205)
+badtags.go:27:2: tagman: field Omit of Tags: invalid tag validate:"required,omitempty": omitempty must come first, or right after dive (TM205)
+badtags.go:28:2: tagman: field Quote of Tags: invalid tag validate:"oneof='a b": oneof: unterminated quote in "'a b" (TM205)
+badtags.go:29:2: tagman: field DiveEnd of Tags: invalid tag validate:"dive": dive must be followed by the rules of the elements (TM205)
+badtags.go:30:2: tagman: field DiveNo of Tags: dive applies the next rules to each element of a slice, array or map; string is not one (TM205)
+badtags.go:31:2: tagman: field OmitSt of Tags: omitempty needs a type with an obvious empty value (string, number, bool, pointer, slice, map, interface); Inner is not one (TM205)
+badtags.go:32:2: tagman: field Skip of Tags: invalid tag validate:"required,-": - leaves the field out and goes alone: validate:"-" (TM205)
+badtags.go:33:2: tagman: field NoArgs of Tags: invalid tag validate:"max=": max= has no arguments; write max alone, or its arguments after = (TM205)
+badtags.go:34:2: tagman: field MapElem of Tags (each element): rule email does not accept int (TM202)
+	rules.Email accepts ~string
