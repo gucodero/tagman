@@ -1,0 +1,13 @@
+badrules.go:8:6: tagman: rule noparams (NoParams) takes no parameters; its first parameter is the value of the field (TM101)
+badrules.go:11:6: tagman: rule noerror (NoError) must return error: nil when the value passes (TM101)
+badrules.go:14:25: tagman: parameter 2 (list) of rule badparam (BadParam) has type []string; the arguments of a tag are strings, numbers or booleans (TM101)
+badrules.go:16:1: tagman: //tagman:rule takes the name of the rule: lower case letters, digits and _, starting with a letter, other than omitempty and dive (TM102)
+badrules.go:19:1: tagman: //tagman:rule takes the name of the rule: lower case letters, digits and _, starting with a letter, other than omitempty and dive (TM102)
+badrules.go:22:1: tagman: //tagman:rule takes the name of the rule: lower case letters, digits and _, starting with a letter, other than omitempty and dive (TM102)
+badrules.go:26:6: tagman: rule email is included in tagman; give yours another name (TM103)
+badrules.go:30:1: tagman: //tagman:rule is not allowed on methods (Method); a rule is a function (TM102)
+badrules.go:33:1: tagman: //tagman:rule must be in the doc comment of a function, right above it (TM102)
+badrules.go:36:6: tagman: Declared declares Validate, which tagman generates from its validate tags (TM301)
+	remove Validate and check rules between fields in a method validate() error, which the generated Validate calls
+badrules.go:47:18: tagman: method validate of BadHook must be validate() error: the generated Validate calls it after the fields (TM302)
+badrules.go:50:6: tagman: Generic is generic; tagman generates Validate for non-generic struct types only (TM303)
