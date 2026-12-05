@@ -1,4 +1,4 @@
-# tagman
+<h1 align="center"><img src="doc/gopher-logo.svg" alt="tagman" width="200"></h1>
 
 Validación de structs en Go por **tags** y **generación de código**: sin
 reflection en runtime, y con reglas propias que se escriben como funciones.
@@ -65,6 +65,8 @@ Y en cada paquete con structs a validar (o una sola vez con `./...`):
 ```
 
 ## Tags
+
+<img src="doc/gopher.svg" alt="El gopher de tagman: un inspector con lupa y una etiqueta validada" width="150" align="right">
 
 La sintaxis es la de [go-playground/validator](https://github.com/go-playground/validator),
 en el subconjunto que tagman implementa:
