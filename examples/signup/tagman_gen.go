@@ -14,10 +14,10 @@ import (
 func (v Address) Validate() error {
 	var errs tagman.Errors
 	if err := rules.Required(v.Street); err != nil {
-		errs.Add("street", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("street")}, "required", nil, err)
 	}
 	if err := rules.Required(v.City); err != nil {
-		errs.Add("city", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("city")}, "required", nil, err)
 	}
 	return errs.Err()
 }
@@ -27,11 +27,11 @@ func (v Address) Validate() error {
 func (v Contact) Validate() error {
 	var errs tagman.Errors
 	if err := rules.Required(v.Phone); err != nil {
-		errs.Add("phone", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("phone")}, "required", nil, err)
 	} else if err := rules.Numeric(v.Phone); err != nil {
-		errs.Add("phone", "numeric", nil, err)
+		errs.Add(tagman.Path{tagman.Field("phone")}, "numeric", nil, err)
 	} else if err := rules.LenString(v.Phone, 10); err != nil {
-		errs.Add("phone", "len", []string{"10"}, err)
+		errs.Add(tagman.Path{tagman.Field("phone")}, "len", []string{"10"}, err)
 	}
 	return errs.Err()
 }
@@ -41,60 +41,60 @@ func (v Contact) Validate() error {
 func (v SignUp) Validate() error {
 	var errs tagman.Errors
 	if err := rules.Required(v.Email); err != nil {
-		errs.Add("email", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("email")}, "required", nil, err)
 	} else if err := rules.Email(v.Email); err != nil {
-		errs.Add("email", "email", nil, err)
+		errs.Add(tagman.Path{tagman.Field("email")}, "email", nil, err)
 	}
 	if err := rules.Required(v.Name); err != nil {
-		errs.Add("name", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("name")}, "required", nil, err)
 	} else if err := rules.MinString(v.Name, 2); err != nil {
-		errs.Add("name", "min", []string{"2"}, err)
+		errs.Add(tagman.Path{tagman.Field("name")}, "min", []string{"2"}, err)
 	} else if err := rules.MaxString(v.Name, 80); err != nil {
-		errs.Add("name", "max", []string{"80"}, err)
+		errs.Add(tagman.Path{tagman.Field("name")}, "max", []string{"80"}, err)
 	}
 	if err := rules.Gte(v.Age, 18); err != nil {
-		errs.Add("age", "gte", []string{"18"}, err)
+		errs.Add(tagman.Path{tagman.Field("age")}, "gte", []string{"18"}, err)
 	} else if err := rules.Lte(v.Age, 120); err != nil {
-		errs.Add("age", "lte", []string{"120"}, err)
+		errs.Add(tagman.Path{tagman.Field("age")}, "lte", []string{"120"}, err)
 	}
 	if err := rules.Required(v.TaxID); err != nil {
-		errs.Add("tax_id", "required", nil, err)
+		errs.Add(tagman.Path{tagman.Field("tax_id")}, "required", nil, err)
 	} else if err := CUIT(v.TaxID); err != nil {
-		errs.Add("tax_id", "cuit", nil, err)
+		errs.Add(tagman.Path{tagman.Field("tax_id")}, "cuit", nil, err)
 	}
 	if err := rules.OneOf(v.Plan, "free", "pro", "pro plus"); err != nil {
-		errs.Add("plan", "oneof", []string{"free", "pro", "pro plus"}, err)
+		errs.Add(tagman.Path{tagman.Field("plan")}, "oneof", []string{"free", "pro", "pro plus"}, err)
 	}
 	if v.Website != nil {
 		if err := rules.URL(*v.Website); err != nil {
-			errs.Add("website", "url", nil, err)
+			errs.Add(tagman.Path{tagman.Field("website")}, "url", nil, err)
 		}
 	}
 	if err := rules.MaxSlice(v.Tags, 5); err != nil {
-		errs.Add("tags", "max", []string{"5"}, err)
+		errs.Add(tagman.Path{tagman.Field("tags")}, "max", []string{"5"}, err)
 	} else {
 		for i0, e0 := range v.Tags {
 			if err := rules.Required(e0); err != nil {
-				errs.Add(tagman.Index("tags", i0), "required", nil, err)
+				errs.Add(tagman.Path{tagman.Field("tags"), tagman.Index(i0)}, "required", nil, err)
 			} else if err := rules.Lowercase(e0); err != nil {
-				errs.Add(tagman.Index("tags", i0), "lowercase", nil, err)
+				errs.Add(tagman.Path{tagman.Field("tags"), tagman.Index(i0)}, "lowercase", nil, err)
 			}
 		}
 	}
 	if err := v.Address.Validate(); err != nil {
-		errs.Nested("address", err)
+		errs.Nested(tagman.Path{tagman.Field("address")}, err)
 	}
 	if err := rules.MinSlice(v.Contacts, 1); err != nil {
-		errs.Add("contacts", "min", []string{"1"}, err)
+		errs.Add(tagman.Path{tagman.Field("contacts")}, "min", []string{"1"}, err)
 	} else {
 		for i0, e0 := range v.Contacts {
 			if err := e0.Validate(); err != nil {
-				errs.Nested(tagman.Index("contacts", i0), err)
+				errs.Nested(tagman.Path{tagman.Field("contacts"), tagman.Index(i0)}, err)
 			}
 		}
 	}
 	if err := v.Trial.Validate(); err != nil {
-		errs.Nested("trial", err)
+		errs.Nested(tagman.Path{tagman.Field("trial")}, err)
 	}
 	return errs.Err()
 }
@@ -105,7 +105,7 @@ func (v SignUp) Validate() error {
 func (v Trial) Validate() error {
 	var errs tagman.Errors
 	if err := v.validate(); err != nil {
-		errs.Nested("", err)
+		errs.Nested(nil, err)
 	}
 	return errs.Err()
 }

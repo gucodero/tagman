@@ -12,18 +12,18 @@
 package tagman
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
 // FieldError is a rule that a field did not pass.
 type FieldError struct {
-	// Path names the field as JSON does, from the validated value:
-	// "email", "address.city", "items[2].sku". It is empty for an error of
-	// the whole value, from its validate method.
-	Path string
+	// Path names the field from the validated value, as JSON does: its
+	// String is "email", "address.city" or "items[2].sku". It is empty for an
+	// error of the whole value, from its validate method.
+	Path Path
 	// Rule is the name of the rule, such as "min", and Params its arguments
 	// in the tag, such as ["3"]. Rule is empty for an error of a validate
 	// method.
@@ -34,13 +34,27 @@ type FieldError struct {
 }
 
 func (e *FieldError) Error() string {
-	if e.Path == "" {
+	if len(e.Path) == 0 {
 		return e.Err.Error()
 	}
-	return e.Path + ": " + e.Err.Error()
+	return e.Path.String() + ": " + e.Err.Error()
 }
 
 func (e *FieldError) Unwrap() error { return e.Err }
+
+// MarshalJSON writes e as an object with its path as text and as a JSON
+// Pointer, its rule and arguments, and the message of its error:
+//
+//	{"path":"items[2].sku","pointer":"/items/2/sku","rule":"required","message":"is required"}
+func (e *FieldError) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Path    string   `json:"path"`
+		Pointer string   `json:"pointer"`
+		Rule    string   `json:"rule,omitempty"`
+		Params  []string `json:"params,omitempty"`
+		Message string   `json:"message"`
+	}{e.Path.String(), e.Path.Pointer(), e.Rule, e.Params, e.Err.Error()})
+}
 
 // Errorf returns a FieldError for the field at path, for the validate method
 // of a struct, which checks rules that involve several fields:
@@ -52,14 +66,15 @@ func (e *FieldError) Unwrap() error { return e.Err }
 //		return nil
 //	}
 //
-// To report several fields, return an Errors.
+// path is written as Path.String writes it: "end", "items[2].sku". To
+// report several fields, return an Errors.
 func Errorf(path, format string, args ...any) *FieldError {
-	return &FieldError{Path: path, Err: fmt.Errorf(format, args...)}
+	return &FieldError{Path: ParsePath(path), Err: fmt.Errorf(format, args...)}
 }
 
 // Errors are the fields of a value that did not pass validation, in the
 // order of the fields. A Validate method never returns an empty Errors: it
-// returns nil.
+// returns nil. As JSON it is an array of FieldError objects.
 type Errors []*FieldError
 
 func (e Errors) Error() string {
@@ -79,16 +94,25 @@ func (e Errors) Unwrap() []error {
 	return out
 }
 
-// The methods and functions below are for generated code.
+// Err returns e, or nil if it is empty.
+func (e Errors) Err() error {
+	if len(e) == 0 {
+		return nil
+	}
+	return e
+}
+
+// The methods below are for generated code, which builds paths only when a
+// field fails.
 
 // Add records that the field at path did not pass rule.
-func (e *Errors) Add(path, rule string, params []string, err error) {
+func (e *Errors) Add(path Path, rule string, params []string, err error) {
 	*e = append(*e, &FieldError{Path: path, Rule: rule, Params: params, Err: err})
 }
 
 // Nested records err, returned by the Validate or validate method of the
 // value at path, prefixing path to the paths of its fields.
-func (e *Errors) Nested(path string, err error) {
+func (e *Errors) Nested(path Path, err error) {
 	var list Errors
 	var one *FieldError
 	switch {
@@ -105,38 +129,11 @@ func (e *Errors) Nested(path string, err error) {
 	}
 }
 
-func prefixed(path string, fe *FieldError) *FieldError {
-	if path == "" {
+func prefixed(path Path, fe *FieldError) *FieldError {
+	if len(path) == 0 {
 		return fe
 	}
 	c := *fe
-	c.Path = Join(path, fe.Path)
+	c.Path = path.Join(fe.Path)
 	return &c
 }
-
-// Join joins the path of a value and the path of something in it.
-func Join(path, sub string) string {
-	switch {
-	case path == "":
-		return sub
-	case sub == "":
-		return path
-	case sub[0] == '[':
-		return path + sub
-	}
-	return path + "." + sub
-}
-
-// Err returns e, or nil if it is empty.
-func (e Errors) Err() error {
-	if len(e) == 0 {
-		return nil
-	}
-	return e
-}
-
-// Index is the path of the element i of the slice or array at path.
-func Index(path string, i int) string { return path + "[" + strconv.Itoa(i) + "]" }
-
-// Key is the path of the value at key k of the map at path.
-func Key[K comparable](path string, k K) string { return fmt.Sprintf("%s[%v]", path, k) }

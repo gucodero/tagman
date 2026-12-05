@@ -120,27 +120,52 @@ func (g *generator) writeStruct(w *bytes.Buffer, s *analysis.Struct) {
 	fmt.Fprintf(w, "func (%s %s) Validate() error {\n", n.recv, name)
 	fmt.Fprintf(w, "var %s %s.Errors\n", n.errs, g.tagman())
 	for _, f := range s.Fields {
+		// The rules of an embedded field without a JSON name use its Go
+		// name; its fields are promoted, so the errors of its Validate are
+		// not prefixed.
 		addPath := f.Path
 		if addPath == "" {
 			addPath = f.Name
 		}
-		for _, stmt := range g.check(f.Check, n.recv+"."+f.Name, strconv.Quote(addPath), strconv.Quote(f.Path), 0) {
+		path := []string{g.field(addPath)}
+		var nested []string
+		if f.Path != "" {
+			nested = path
+		}
+		for _, stmt := range g.check(f.Check, n.recv+"."+f.Name, path, nested, 0) {
 			w.WriteString(stmt + "\n")
 		}
 	}
 	if s.HasValidate {
-		fmt.Fprintf(w, "if %s := %s.validate(); %s != nil {\n%s.Nested(\"\", %s)\n}\n", n.err, n.recv, n.err, n.errs, n.err)
+		fmt.Fprintf(w, "if %s := %s.validate(); %s != nil {\n%s.Nested(nil, %s)\n}\n", n.err, n.recv, n.err, n.errs, n.err)
 	}
 	fmt.Fprintf(w, "return %s.Err()\n}\n\n", n.errs)
 }
 
 func (g *generator) tagman() string { return g.imports.name(analysis.RuntimePath, "tagman") }
 
+// field is the expression of the path segment of the field named name.
+func (g *generator) field(name string) string {
+	return fmt.Sprintf("%s.Field(%s)", g.tagman(), strconv.Quote(name))
+}
+
+// path is the expression of a tagman.Path with the segments segs, which the
+// generated code builds only when a field fails.
+func (g *generator) path(segs []string) string {
+	if len(segs) == 0 {
+		return "nil"
+	}
+	return g.tagman() + ".Path{" + strings.Join(segs, ", ") + "}"
+}
+
+// with returns segs followed by seg, in a new slice.
+func with(segs []string, seg string) []string { return append(slices.Clip(segs), seg) }
+
 // check returns the statements that validate val, a value of c.Type: path is
 // the expression of its path for its rules, and nested for the errors of the
 // values it holds (they differ for an embedded struct, whose fields are paths
 // of the outer value).
-func (g *generator) check(c *analysis.Check, val, path, nested string, depth int) []string {
+func (g *generator) check(c *analysis.Check, val string, path, nested []string, depth int) []string {
 	// omitempty on a pointer already checks that it is not nil.
 	guarded := c.OmitEmpty && c.Zero == analysis.ZeroNil
 	stmts := g.calls(c, val, path, nested, depth, 0, guarded)
@@ -153,7 +178,7 @@ func (g *generator) check(c *analysis.Check, val, path, nested string, depth int
 // calls returns the statements of the calls of c from the i-th on, each in
 // the else branch of the previous one, and then those of what c holds.
 // guarded is set inside the check that a pointer is not nil.
-func (g *generator) calls(c *analysis.Check, val, path, nested string, depth, i int, guarded bool) []string {
+func (g *generator) calls(c *analysis.Check, val string, path, nested []string, depth, i int, guarded bool) []string {
 	if i == len(c.Calls) {
 		return g.held(c, val, nested, depth)
 	}
@@ -177,7 +202,7 @@ func (g *generator) calls(c *analysis.Check, val, path, nested string, depth, i 
 		}
 		params = "[]string{" + strings.Join(quoted, ", ") + "}"
 	}
-	add := fmt.Sprintf("{\n%s.Add(%s, %q, %s, %s)\n}", n.errs, path, call.Name, params, n.err)
+	add := fmt.Sprintf("{\n%s.Add(%s, %q, %s, %s)\n}", n.errs, g.path(path), call.Name, params, n.err)
 	var stmt string
 	if call.Deref && !guarded {
 		// A nil pointer passes this rule, and the next ones still run.
@@ -211,19 +236,19 @@ func allDeref(calls []*analysis.Call) bool {
 
 // held returns the statements that validate what val holds: its elements,
 // and then the value itself through its method Validate.
-func (g *generator) held(c *analysis.Check, val, nested string, depth int) []string {
+func (g *generator) held(c *analysis.Check, val string, nested []string, depth int) []string {
 	n := g.names
 	var out []string
 	if c.Elems != nil {
 		i, e := fmt.Sprintf("%s%d", n.index, depth), fmt.Sprintf("%s%d", n.elem, depth)
-		elemPath := fmt.Sprintf("%s.Index(%s, %s)", g.tagman(), nested, i)
+		elemPath := with(nested, fmt.Sprintf("%s.Index(%s)", g.tagman(), i))
 		container := c.Type
 		if p, ok := container.Underlying().(*types.Pointer); ok {
 			container = p.Elem()
 		}
 		if _, isMap := container.Underlying().(*types.Map); isMap {
 			i = fmt.Sprintf("%s%d", n.key, depth)
-			elemPath = fmt.Sprintf("%s.Key(%s, %s)", g.tagman(), nested, i)
+			elemPath = with(nested, fmt.Sprintf("%s.Key(%s)", g.tagman(), i))
 		}
 		if body := g.check(c.Elems, e, elemPath, elemPath, depth+1); len(body) > 0 {
 			src := val
@@ -238,7 +263,7 @@ func (g *generator) held(c *analysis.Check, val, nested string, depth int) []str
 		}
 	}
 	if c.Validate {
-		stmt := fmt.Sprintf("if %s := %s.Validate(); %s != nil {\n%s.Nested(%s, %s)\n}", n.err, val, n.err, n.errs, nested, n.err)
+		stmt := fmt.Sprintf("if %s := %s.Validate(); %s != nil {\n%s.Nested(%s, %s)\n}", n.err, val, n.err, n.errs, g.path(nested), n.err)
 		switch c.Type.Underlying().(type) {
 		case *types.Pointer, *types.Interface:
 			stmt = "if " + val + " != nil {\n" + stmt + "\n}"

@@ -4,6 +4,7 @@
 package analysis
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -36,9 +37,14 @@ const (
 
 // Config says what to load.
 type Config struct {
+	// Context cancels loading.
+	Context  context.Context
 	Dir      string
 	Patterns []string
 	Tags     []string
+	// Overlay holds files that are not written yet, by path, as the go
+	// command's overlay does: the output of a generator that ran before.
+	Overlay map[string][]byte
 }
 
 // Program is what tagman generates code for.
@@ -50,8 +56,9 @@ type Program struct {
 	// memory, so that the order in which packages are generated does not
 	// matter.
 	Context []*Struct
-	// Overlay blanks the tagman_gen.go files that were analyzed, and Tags is
-	// the -tags flag of the go command: Verify loads again with them.
+	// Overlay is the overlay of Config, with the tagman_gen.go files that
+	// were analyzed blanked, and Tags the -tags flag of the go command:
+	// verification loads again with them.
 	Overlay map[string][]byte
 	Tags    string
 	// Structs are the struct types that get a Validate method, sorted by

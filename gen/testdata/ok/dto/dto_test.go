@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/gucodero/tagman"
-	"github.com/gucodero/tagman/internal/generator/testdata/ok/external"
+	"github.com/gucodero/tagman/gen/testdata/ok/external"
 )
 
 // This test runs from generator_test with the generated file overlaid.
@@ -32,7 +32,7 @@ func TestPaths(t *testing.T) {
 	}
 	var paths []string
 	for _, e := range errs {
-		paths = append(paths, e.Path+" "+e.Rule)
+		paths = append(paths, e.Path.String()+" "+e.Rule)
 	}
 	want := []string{
 		"id required",
@@ -64,7 +64,7 @@ func TestPaths(t *testing.T) {
 	}
 
 	w := Wrapper{Many: map[int][]Order{7: {{}}}}
-	if err := w.Validate(); err == nil || !errors.As(err, &errs) || errs[0].Path != "Many[7][0].id" {
+	if err := w.Validate(); err == nil || !errors.As(err, &errs) || errs[0].Path.String() != "Many[7][0].id" {
 		t.Errorf("Wrapper: %v", err)
 	}
 	if err := (Wrapper{}).Validate(); err != nil {
