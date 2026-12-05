@@ -87,10 +87,17 @@ no en producción.
 
 ### Structs anidados
 
-Un campo cuyo tipo tiene `Validate() error` (generado o escrito a mano) se
-valida sin tag: directo, a través de un puntero (si no es `nil`), y en cada
-elemento de un slice, array o mapa. Un struct sin tags que contiene otro a
-validar también recibe su `Validate`.
+Un campo cuyo tipo tiene `Validate() error` (generado o escrito a mano, también
+con receptor puntero) se valida sin tag: directo, a través de un puntero o una
+interfaz (si no es `nil`), y en cada elemento de un slice, array o mapa, también
+detrás de un puntero (`*[]Item`). Un tipo contenedor con nombre que declara su
+propio `Validate` (`type Items []Item`) recibe primero la validación de sus
+elementos y después su método, que puede revisarlos en conjunto (duplicados,
+totales). Un struct sin tags que contiene otro a validar también recibe su
+`Validate`.
+
+Los tipos de otros paquetes del mismo módulo se analizan aunque no se generen
+en esa ejecución: `tagman ./api` sabe que `model.User` tendrá `Validate`.
 
 Un campo embebido sin nombre JSON aporta sus campos al struct de afuera, como
 en `encoding/json`: sus errores no llevan prefijo.
@@ -98,8 +105,9 @@ en `encoding/json`: sus errores no llevan prefijo.
 ### Punteros
 
 Una regla se aplica a lo que apunta un puntero, salvo que acepte el puntero
-mismo: `required` en un `*string` exige que no sea `nil`, y `min=2` en el mismo
-campo mide el texto (si el puntero es `nil` no se llama).
+mismo con esos argumentos: `required` en un `*string` exige que no sea `nil`;
+`min=2` en el mismo campo mide el texto, y `eq=5` en un `*int` compara el número.
+Con el puntero en `nil` esas reglas no se llaman y las siguientes del tag sí.
 
 ## Reglas incluidas
 
@@ -142,12 +150,19 @@ func Between(v, min, max int) error { ... }
 Age int `validate:"between=18 120"` // Between(v.Age, 18, 120)
 ```
 
-- Pueden ser **genéricas**: `func Positive[T rules.Number](v T) error`.
+- Pueden ser **genéricas**: `func Positive[T rules.Number](v T) error`. Cada
+  parámetro de tipo tiene que deducirse del primer parámetro (TM101).
 - Varias funciones pueden declarar **la misma regla** para tipos distintos;
   tagman elige la única que acepta el tipo del campo (así se escriben `min` y
   `max`). Si son varias, es un error (TM203).
-- Se usan desde cualquier paquete que tagman cargue en la misma ejecución
-  (`tagman ./...`); las no exportadas, solo en su paquete.
+- tagman las busca en todo el módulo principal: un tag puede nombrar una regla
+  de un paquete que el struct no importa. El código generado sí lo importa, así
+  que la regla tiene que ser exportada (o del mismo paquete), no estar en un
+  paquete `main` ni en un `internal` ajeno, y su paquete no puede importar el
+  del struct (TM206).
+- Los argumentos numéricos son literales finitos; los de `int`, `uint` y
+  `uintptr` caben en 32 bits, porque el archivo generado compila en todas las
+  plataformas (para más, usa `int64`).
 - No pueden llamarse como una regla incluida (TM103).
 
 ## Reglas entre campos: `validate()`
@@ -165,8 +180,10 @@ func (t Trial) validate() error {
 }
 ```
 
-Un struct con tags no puede declarar `Validate` (TM301): para lo que los tags
-no expresan está `validate`.
+Un struct con tags no puede declarar `Validate` (TM301) ni tener un campo
+llamado así (TM304): para lo que los tags no expresan está `validate`. Si el
+struct embebe otro con `validate`, ese método se llama desde el `Validate` del
+embebido, una sola vez.
 
 ## Errores
 
@@ -192,13 +209,25 @@ tagman [flags] [packages]
 |---|---|
 | `-check` | no escribe nada; termina con estado 1 si un `tagman_gen.go` falta, está desactualizado o sobra (para CI) |
 | `-dry-run` | imprime los archivos en vez de escribirlos |
-| `-explain TM201` | explica un código de diagnóstico; `-explain all` los lista |
-| `-tags a,b` | build tags adicionales |
+| `-explain TM201` | muestra qué significa un código de diagnóstico; `-explain all` los lista |
+| `-tags a,b` | build tags adicionales, sumados a los de `GOFLAGS` |
 
 Sin paquetes usa el directorio actual. tagman borra los `tagman_gen.go` que ya
-no tienen tipos que validar (solo los que generó, por su cabecera). Mientras
-analiza carga los paquetes con el build tag `tagmangen`, que excluye los
-archivos generados: un `tagman_gen.go` desactualizado no rompe la generación.
+no tienen tipos que validar (solo los que generó, por su cabecera), y no toca
+los que ya tienen el contenido correcto.
+
+- Mientras analiza ignora los `tagman_gen.go` del módulo, que va a regenerar: uno
+  desactualizado no rompe la generación. Los de otros módulos sí cuentan.
+- Antes de escribir compila los paquetes con el código nuevo: un error en un
+  `tagman_gen.go` es un bug de tagman (TM901), y uno sobre `Validate` en tu
+  código, como llamarlo en un tipo que no lo recibe, sale como TM001.
+
+### Límites
+
+- Solo se generan structs no genéricos (TM303) de archivos sin build
+  constraints ni sufijo de plataforma (TM305): `tagman_gen.go` compila siempre.
+- Los `_test.go` no se analizan.
+- La ruta de un campo con `json:"-"` es su nombre en Go.
 
 ## Diagnósticos
 
@@ -223,9 +252,12 @@ signup.go:12:2: tagman: field Age of SignUp: rule email does not accept int (TM2
 | TM203 | Varias funciones de la regla aceptan el tipo del campo |
 | TM204 | Los argumentos del tag no encajan con la regla |
 | TM205 | Tag validate mal escrito |
+| TM206 | El código generado no puede llamar a la regla desde el paquete del struct |
 | TM301 | El struct ya declara Validate |
 | TM302 | El método validate tiene una firma inválida |
 | TM303 | Struct genérico con tags validate |
+| TM304 | El struct tiene un campo llamado Validate |
+| TM305 | Struct con tags en un archivo con build constraints |
 | TM901 | Error interno de tagman |
 <!-- diagnostics:end -->
 

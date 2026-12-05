@@ -32,6 +32,10 @@ type Tags struct {
 	Skip     string         `validate:"required,-"`
 	NoArgs   string         `validate:"max="`
 	MapElem  map[string]int `validate:"dive,email"`
+	Inf      float64        `validate:"lte=1e400"`
+	Tiny     float64        `validate:"gte=1e-400"`
+	Big      int            `validate:"max=3000000000"`
+	BigU     uint           `validate:"max=5000000000"`
 }
 
 var _ = errors.New

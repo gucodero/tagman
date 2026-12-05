@@ -370,7 +370,10 @@ func Alphanum[S ~string](v S) error {
 //
 //tagman:rule numeric
 func Numeric[S ~string](v S) error {
-	s := strings.TrimPrefix(strings.TrimPrefix(string(v), "-"), "+")
+	s := string(v)
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		s = s[1:] // one sign
+	}
 	whole, frac, dot := strings.Cut(s, ".")
 	if !digits(whole) || dot && !digits(frac) {
 		return fmt.Errorf("must be a number")

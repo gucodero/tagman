@@ -23,9 +23,12 @@ const (
 	Ambiguous        Code = "TM203"
 	BadArgs          Code = "TM204"
 	BadTag           Code = "TM205"
+	Inaccessible     Code = "TM206"
 	ValidateDeclared Code = "TM301"
 	BadValidate      Code = "TM302"
 	GenericStruct    Code = "TM303"
+	ValidateField    Code = "TM304"
+	Conditional      Code = "TM305"
 	Internal         Code = "TM901"
 )
 
@@ -53,9 +56,12 @@ var registry = []Info{
 	{Ambiguous, Error, "Varias funciones de la regla aceptan el tipo del campo"},
 	{BadArgs, Error, "Los argumentos del tag no encajan con la regla"},
 	{BadTag, Error, "Tag validate mal escrito"},
+	{Inaccessible, Error, "El código generado no puede llamar a la regla desde el paquete del struct"},
 	{ValidateDeclared, Error, "El struct ya declara Validate"},
 	{BadValidate, Error, "El método validate tiene una firma inválida"},
 	{GenericStruct, Error, "Struct genérico con tags validate"},
+	{ValidateField, Error, "El struct tiene un campo llamado Validate"},
+	{Conditional, Error, "Struct con tags en un archivo con build constraints"},
 	{Internal, Error, "Error interno de tagman"},
 }
 

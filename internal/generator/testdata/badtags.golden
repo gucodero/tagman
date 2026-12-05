@@ -21,3 +21,7 @@ badtags.go:32:2: tagman: field Skip of Tags: invalid tag validate:"required,-": 
 badtags.go:33:2: tagman: field NoArgs of Tags: invalid tag validate:"max=": max= has no arguments; write max alone, or its arguments after = (TM205)
 badtags.go:34:2: tagman: field MapElem of Tags (each element): rule email does not accept int (TM202)
 	rules.Email accepts ~string
+badtags.go:35:2: tagman: field Inf of Tags: lte=1e400: argument 1: "1e400" is not a valid float64 (a finite number) (TM204)
+badtags.go:36:2: tagman: field Tiny of Tags: gte=1e-400: argument 1: "1e-400" is too small for float64: it would be 0 (TM204)
+badtags.go:37:2: tagman: field Big of Tags: max=3000000000: argument 1: "3000000000" is not a valid int on 32-bit platforms; use int64 (TM204)
+badtags.go:38:2: tagman: field BigU of Tags: max=5000000000: argument 1: "5000000000" is not a valid uint on 32-bit platforms; use uint64 (TM204)

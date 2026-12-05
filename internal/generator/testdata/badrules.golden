@@ -11,3 +11,5 @@ badrules.go:36:6: tagman: Declared declares Validate, which tagman generates fro
 	remove Validate and check rules between fields in a method validate() error, which the generated Validate calls
 badrules.go:47:18: tagman: method validate of BadHook must be validate() error: the generated Validate calls it after the fields (TM302)
 badrules.go:50:6: tagman: Generic is generic; tagman generates Validate for non-generic struct types only (TM303)
+badrules.go:59:6: tagman: rule unbound (Unbound): type parameter U does not follow from the first parameter, the value of the field, so no field can use the rule (TM101)
+badrules.go:62:6: tagman: HasField has a field named Validate, like the method that tagman generates; rename the field (TM304)

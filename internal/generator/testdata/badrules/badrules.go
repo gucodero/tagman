@@ -52,3 +52,13 @@ type Generic[T any] struct {
 }
 
 var _ = errors.New
+
+// Unbound cannot be used: no field determines U.
+//
+//tagman:rule unbound
+func Unbound[T any, U any](v T) error { return nil }
+
+// HasField has a field named like the generated method.
+type HasField struct {
+	Validate string `validate:"required"`
+}
