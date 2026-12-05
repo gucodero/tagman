@@ -57,3 +57,14 @@ func TestJoin(t *testing.T) {
 		}
 	}
 }
+
+// TestNestedNil checks that a nil Errors returned as an error adds nothing.
+func TestNestedNil(t *testing.T) {
+	var none Errors
+	var err error = none // not a nil error: a nil slice in an interface
+	var errs Errors
+	errs.Nested("x", err)
+	if len(errs) != 0 || errs.Err() != nil {
+		t.Errorf("Nested(nil Errors) = %v", errs)
+	}
+}

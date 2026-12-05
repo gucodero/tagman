@@ -2,10 +2,12 @@ package analysis
 
 import (
 	"fmt"
+	"go/build"
 	"go/token"
 	"go/types"
-	"iter"
-	"maps"
+	"math"
+	"math/big"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -24,8 +26,6 @@ func plural(n int) string {
 	}
 	return strconv.Itoa(n) + " arguments"
 }
-
-func mapsKeys[K comparable, V any](m map[K]V) iter.Seq[K] { return maps.Keys(m) }
 
 // literals writes the arguments of a tag as Go literals for the parameters
 // of sig after the first, which receives the value.
@@ -77,13 +77,13 @@ func literal(t types.Type, arg string) (string, error) {
 	case info&types.IsUnsigned != 0:
 		v, err := strconv.ParseUint(arg, 10, bits(b))
 		if err != nil {
-			return "", fmt.Errorf("%q is not a valid %s", arg, types.TypeString(t, nil))
+			return "", fmt.Errorf("%q is not a valid %s%s", arg, types.TypeString(t, nil), on32(b, arg))
 		}
 		return strconv.FormatUint(v, 10), nil
 	case info&types.IsInteger != 0:
 		v, err := strconv.ParseInt(arg, 10, bits(b))
 		if err != nil {
-			return "", fmt.Errorf("%q is not a valid %s", arg, types.TypeString(t, nil))
+			return "", fmt.Errorf("%q is not a valid %s%s", arg, types.TypeString(t, nil), on32(b, arg))
 		}
 		return strconv.FormatInt(v, 10), nil
 	case info&types.IsFloat != 0:
@@ -92,8 +92,11 @@ func literal(t types.Type, arg string) (string, error) {
 			size = 32
 		}
 		v, err := strconv.ParseFloat(arg, size)
-		if err != nil || strings.ContainsAny(arg, "xXpP_") {
-			return "", fmt.Errorf("%q is not a valid %s", arg, types.TypeString(t, nil))
+		if err != nil || strings.ContainsAny(arg, "xXpP_") || math.IsInf(v, 0) || math.IsNaN(v) {
+			return "", fmt.Errorf("%q is not a valid %s (a finite number)", arg, types.TypeString(t, nil))
+		}
+		if exact, _, err := big.ParseFloat(arg, 10, 256, big.ToNearestEven); v == 0 && (err != nil || exact.Sign() != 0) {
+			return "", fmt.Errorf("%q is too small for %s: it would be 0", arg, types.TypeString(t, nil))
 		}
 		s := strconv.FormatFloat(v, 'g', -1, size)
 		if !strings.ContainsAny(s, ".eEn") { // keep it a float constant
@@ -102,6 +105,22 @@ func literal(t types.Type, arg string) (string, error) {
 		return s, nil
 	}
 	return "", fmt.Errorf("%q cannot be written for type %s", arg, types.TypeString(t, nil))
+}
+
+// on32 explains why arg, a valid 64-bit integer, is not one of kind b,
+// whose size depends on the platform.
+func on32(b *types.Basic, arg string) string {
+	switch b.Kind() {
+	case types.Int:
+		if _, err := strconv.ParseInt(arg, 10, 64); err == nil {
+			return " on 32-bit platforms; use int64"
+		}
+	case types.Uint, types.Uintptr:
+		if _, err := strconv.ParseUint(arg, 10, 64); err == nil {
+			return " on 32-bit platforms; use uint64"
+		}
+	}
+	return ""
 }
 
 // bits is the size of an integer kind, for strconv.
@@ -113,8 +132,24 @@ func bits(b *types.Basic) int {
 		return 16
 	case types.Int32, types.Uint32:
 		return 32
+	case types.Int, types.Uint, types.Uintptr:
+		return 32 // the generated file builds for every platform, 32-bit ones too
 	}
 	return 64
+}
+
+// conditional reports whether the file at path builds only on some
+// platforms or with some build tags: by its //go:build line or its name.
+func conditional(path string) bool {
+	dir, name := filepath.Split(path)
+	for _, p := range [][2]string{{"linux", "amd64"}, {"windows", "386"}, {"darwin", "arm64"}, {"js", "wasm"}} {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH, ctx.BuildTags = p[0], p[1], nil
+		if ok, err := ctx.MatchFile(dir, name); err == nil && !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // collectLoadErrors reports the errors of loading pkgs, except calls of
@@ -122,19 +157,26 @@ func bits(b *types.Basic) int {
 func collectLoadErrors(pkgs []*packages.Package, diags *diag.List) {
 	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
 		for _, e := range pkg.Errors {
-			if e.Kind == packages.TypeError && strings.Contains(e.Msg, "has no field or method Validate") {
-				continue
+			if e.Kind == packages.TypeError && refersToValidate(e.Msg) {
+				continue // checked again once generated; see generator.Verify
 			}
 			if e.Kind == packages.ListError && strings.HasPrefix(e.Msg, "# ") {
 				continue // compiler output, repeated as type errors
 			}
-			diags.Report(diag.CompileError, parsePos(e.Pos), "%s", e.Msg)
+			diags.Report(diag.CompileError, ParsePos(e.Pos), "%s", e.Msg)
 		}
 	})
 }
 
-// parsePos parses a position file:line:col or file:line.
-func parsePos(s string) token.Position {
+// refersToValidate reports whether a type error may come from a Validate
+// method that tagman generates: a call, or a type that must implement an
+// interface with it.
+func refersToValidate(msg string) bool {
+	return strings.Contains(msg, "has no field or method Validate") || strings.Contains(msg, "missing method Validate)")
+}
+
+// ParsePos parses a position file:line:col or file:line.
+func ParsePos(s string) token.Position {
 	var pos token.Position
 	parts := strings.Split(s, ":")
 	if len(parts) >= 3 {

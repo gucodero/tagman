@@ -92,7 +92,9 @@ func (e *Errors) Nested(path string, err error) {
 	var list Errors
 	var one *FieldError
 	switch {
-	case errors.As(err, &list) && list != nil:
+	case errors.As(err, &list):
+		// A nil Errors returned as an error, as validate may do when nothing
+		// failed, adds nothing.
 		for _, fe := range list {
 			*e = append(*e, prefixed(path, fe))
 		}

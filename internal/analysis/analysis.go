@@ -8,6 +8,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -24,8 +26,8 @@ const (
 	RulesPath = "github.com/gucodero/tagman/rules"
 	// RuntimePath is the import path of the runtime of generated code.
 	RuntimePath = "github.com/gucodero/tagman"
-	// BuildTag is set while loading, so that the generated files, which
-	// require !tagmangen, are left out.
+	// BuildTag is the build constraint of generated files, !tagmangen, which
+	// other tools may set to leave them out.
 	BuildTag = "tagmangen"
 
 	tagKey          = "validate"
@@ -43,6 +45,15 @@ type Config struct {
 type Program struct {
 	// Packages are the packages that match the patterns.
 	Packages []*packages.Package
+	// Context are the struct types of the context packages that get a
+	// Validate method when tagman runs on them: Verify generates them in
+	// memory, so that the order in which packages are generated does not
+	// matter.
+	Context []*Struct
+	// Overlay blanks the tagman_gen.go files that were analyzed, and Tags is
+	// the -tags flag of the go command: Verify loads again with them.
+	Overlay map[string][]byte
+	Tags    string
 	// Structs are the struct types that get a Validate method, sorted by
 	// package and name.
 	Structs []*Struct
@@ -88,10 +99,12 @@ type Check struct {
 	Zero      ZeroKind
 	Calls     []*Call
 	// Elems validates each element of a slice, array or map: the levels
-	// after dive, or nested structs.
-	Elems *Check
-	// Validate is set when the value has a method Validate to call; on a
-	// pointer, when it is not nil.
+	// after dive, or nested structs. ElemsPtr is set when the value is a
+	// pointer to the slice, array or map; nil has no elements.
+	Elems    *Check
+	ElemsPtr bool
+	// Validate is set when the value has a method Validate to call, after
+	// its elements; on a pointer or an interface, when it is not nil.
 	Validate bool
 }
 
@@ -127,51 +140,37 @@ type Call struct {
 // Load loads the packages of cfg and analyzes them. Problems in the user's
 // code are diagnostics; the error is for failures of the go command.
 func Load(cfg Config) (*Program, diag.List, error) {
-	patterns := cfg.Patterns
-	if len(patterns) == 0 {
-		patterns = []string{"."}
-	}
-	pcfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports,
-		Dir:        cfg.Dir,
-		BuildFlags: []string{"-tags=" + strings.Join(append([]string{BuildTag}, cfg.Tags...), ",")},
-	}
-	user, err := packages.Load(pcfg, patterns...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("tagman: loading packages: %w", err)
-	}
 	var diags diag.List
-	if len(user) == 0 {
-		diags.Report(diag.NoPackages, token.Position{}, "no packages matched %s", strings.Join(patterns, " "))
-		return nil, diags, nil
+	l, err := load(cfg, &diags)
+	if err != nil || l == nil || diags.HasErrors() {
+		return nil, diags, err
 	}
-	builtin, err := packages.Load(pcfg, RulesPath)
-	if err != nil || len(builtin) != 1 || len(builtin[0].Errors) > 0 {
-		d := diags.Report(diag.NoRules, token.Position{}, "cannot load %s, the rules that tagman includes", RulesPath)
-		d.Details = []string{"add tagman to the module: go get github.com/gucodero/tagman"}
-		return nil, diags, nil
-	}
-	collectLoadErrors(user, &diags)
-	if diags.HasErrors() {
-		return nil, diags, nil
-	}
-
-	a := &analyzer{rules: make(map[string][]*Rule), diags: &diags}
-	a.collectRules(builtin[0], true)
-	for _, pkg := range user {
+	a := &analyzer{rules: make(map[string][]*Rule), diags: &diags, deps: l.deps}
+	// Problems in context packages are reported when tagman runs on them.
+	var quiet diag.List
+	a.collectRules(l.builtin, true, a.diags)
+	for _, pkg := range l.user {
 		if pkg.PkgPath != RulesPath {
-			a.collectRules(pkg, false)
+			a.collectRules(pkg, false, a.diags)
 		}
 	}
-	a.collectStructs(user)
+	for _, pkg := range l.context {
+		a.collectRules(pkg, false, &quiet)
+	}
+	a.collectStructs(l.user, l.context, &quiet)
 	if diags.HasErrors() {
 		return nil, diags, nil
 	}
-	prog := &Program{Packages: user}
-	for _, s := range a.structs {
-		if a.generated[s.tn] {
-			prog.Structs = append(prog.Structs, a.analyzeStruct(s))
+	prog := &Program{Packages: l.user, Overlay: l.overlay, Tags: l.tags}
+	for _, c := range a.structs {
+		switch {
+		case !a.generated[c.tn]:
+		case c.user:
+			prog.Structs = append(prog.Structs, a.analyzeStruct(c))
+		default:
+			a.diags = &quiet
+			prog.Context = append(prog.Context, a.analyzeStruct(c))
+			a.diags = &diags
 		}
 	}
 	sort.SliceStable(prog.Structs, func(i, j int) bool {
@@ -187,13 +186,12 @@ func Load(cfg Config) (*Program, diag.List, error) {
 type analyzer struct {
 	rules   map[string][]*Rule
 	structs []*candidate
-	// generated holds the struct types that get a Validate method, and
-	// byType the candidates by type.
+	// generated holds the struct types that get a Validate method.
 	generated map[*types.TypeName]bool
-	byType    map[*types.TypeName]*candidate
 	diags     *diag.List
-	// loaded holds the paths of the packages that tagman analyzes.
-	loaded map[string]bool
+	// deps maps a package of the main module to those it imports, directly
+	// or not.
+	deps map[string]map[string]bool
 	// cur is the package of the struct being analyzed, whose generated code
 	// can call its unexported rules.
 	cur *types.Package
@@ -203,7 +201,10 @@ var ruleNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // collectRules adds the functions of pkg with //tagman:rule, and reports the
 // directives that are malformed or not on a function.
-func (a *analyzer) collectRules(pkg *packages.Package, builtin bool) {
+func (a *analyzer) collectRules(pkg *packages.Package, builtin bool, diags *diag.List) {
+	saved := a.diags
+	a.diags = diags
+	defer func() { a.diags = saved }()
 	for _, file := range pkg.Syntax {
 		attached := make(map[*ast.Comment]bool)
 		for _, decl := range file.Decls {
@@ -260,6 +261,11 @@ func (a *analyzer) checkRule(pkg *packages.Package, fn *types.Func, name string)
 		a.diags.Report(diag.BadRule, pos, "rule %s (%s) must return error: nil when the value passes", name, fn.Name())
 		return false
 	}
+	if tp := uninferable(sig); tp != nil {
+		a.diags.Report(diag.BadRule, pos, "rule %s (%s): type parameter %s does not follow from the first parameter, the value of the field, so no field can use the rule",
+			name, fn.Name(), tp.Obj().Name())
+		return false
+	}
 	for i := 1; i < sig.Params().Len(); i++ {
 		v := sig.Params().At(i)
 		t := v.Type()
@@ -301,7 +307,9 @@ func basic(t types.Type) bool {
 // candidate is a struct type of a scanned package, before deciding whether
 // it gets a Validate method.
 type candidate struct {
-	pkg    *packages.Package
+	pkg *packages.Package
+	// user is set for a package that gets a tagman_gen.go.
+	user   bool
 	tn     *types.TypeName
 	st     *types.Struct
 	tags   []string // the validate tag of each field
@@ -314,14 +322,16 @@ type candidate struct {
 // collectStructs finds the struct types of pkgs and decides which get a
 // Validate method: those with tags or a method validate, and those that hold
 // a value to validate.
-func (a *analyzer) collectStructs(pkgs []*packages.Package) {
+func (a *analyzer) collectStructs(user, context []*packages.Package, quiet *diag.List) {
 	a.generated = make(map[*types.TypeName]bool)
-	a.byType = make(map[*types.TypeName]*candidate)
-	a.loaded = make(map[string]bool)
-	for _, pkg := range pkgs {
-		a.loaded[pkg.PkgPath] = true
-	}
-	for _, pkg := range pkgs {
+	saved := a.diags
+	defer func() { a.diags = saved }()
+	for i, pkg := range append(slices.Clone(user), context...) {
+		isUser := i < len(user)
+		a.diags = saved
+		if !isUser {
+			a.diags = quiet
+		}
 		scope := pkg.Types.Scope()
 		for _, name := range scope.Names() {
 			tn, ok := scope.Lookup(name).(*types.TypeName)
@@ -336,19 +346,29 @@ func (a *analyzer) collectStructs(pkgs []*packages.Package) {
 			if !ok {
 				continue
 			}
-			c := &candidate{pkg: pkg, tn: tn, st: st, tags: make([]string, st.NumFields()), tagged: make([]bool, st.NumFields())}
+			c := &candidate{pkg: pkg, user: isUser, tn: tn, st: st, tags: make([]string, st.NumFields()), tagged: make([]bool, st.NumFields())}
 			for i := range st.NumFields() {
 				c.tags[i], c.tagged[i] = reflect.StructTag(st.Tag(i)).Lookup(tagKey)
 				c.hasTags = c.hasTags || c.tagged[i] && c.tags[i] != kwSkip
 			}
 			c.ownValidate = hasMethod(named, "Validate")
-			if m := method(named, "validate"); m != nil {
-				c.hasValidate = a.checkValidateMethod(pkg, tn, m)
+			if hasMethod(named, "validate") { // not one of an embedded struct, which its Validate calls
+				c.hasValidate = a.checkValidateMethod(pkg, tn, method(named, "validate"))
 			}
 			if named.TypeParams().Len() > 0 {
 				if c.hasTags || c.hasValidate {
 					a.diags.Report(diag.GenericStruct, pkg.Fset.Position(tn.Pos()), "%s is generic; tagman generates Validate for non-generic struct types only", tn.Name())
 				}
+				continue
+			}
+			if (c.hasTags || c.hasValidate) && hasField(st, "Validate") {
+				a.diags.Report(diag.ValidateField, pkg.Fset.Position(tn.Pos()), "%s has a field named Validate, like the method that tagman generates; rename the field", tn.Name())
+				continue
+			}
+			if file := pkg.Fset.Position(tn.Pos()).Filename; isUser && (c.hasTags || c.hasValidate) && conditional(file) {
+				d := a.diags.Report(diag.Conditional, pkg.Fset.Position(tn.Pos()), "%s is declared in %s, which builds only for some platforms or build tags; tagman_gen.go builds always",
+					tn.Name(), filepath.Base(file))
+				d.Details = []string{"move the type to a file without build constraints or a platform suffix (_linux.go)"}
 				continue
 			}
 			if c.ownValidate && (c.hasTags || c.hasValidate) {
@@ -357,7 +377,6 @@ func (a *analyzer) collectStructs(pkgs []*packages.Package) {
 				continue
 			}
 			a.structs = append(a.structs, c)
-			a.byType[tn] = c
 			if c.hasTags || c.hasValidate {
 				a.generated[tn] = true
 			}
@@ -394,40 +413,21 @@ func (a *analyzer) checkValidateMethod(pkg *packages.Package, tn *types.TypeName
 // validatable reports whether a value of type t has a method Validate() error
 // to call, or will have one generated.
 func (a *analyzer) validatable(t types.Type) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok {
-		return false
-	}
-	if a.generated[named.Obj()] || a.generatedElsewhere(named) {
+	t = types.Unalias(t)
+	if named, ok := t.(*types.Named); ok && a.generated[named.Obj()] {
 		return true
 	}
-	m := method(named, "Validate")
-	if m == nil {
+	if _, ok := t.Underlying().(*types.Pointer); ok {
+		return false // callers look at what it points to
+	}
+	// Generated code calls it on a variable, so pointer methods count.
+	obj, _, _ := types.LookupFieldOrMethod(t, true, nil, "Validate")
+	m, ok := obj.(*types.Func)
+	if !ok {
 		return false
 	}
 	sig := m.Type().(*types.Signature)
 	return sig.Params().Len() == 0 && sig.Results().Len() == 1 && isError(sig.Results().At(0).Type())
-}
-
-// generatedElsewhere reports whether named is a struct type of a package
-// that this run does not analyze, which tagman gives a Validate method: it
-// has validate tags or a method validate. Its tagman_gen.go is left out while
-// loading, so the method is not visible.
-func (a *analyzer) generatedElsewhere(named *types.Named) bool {
-	pkg := named.Obj().Pkg()
-	st, ok := named.Underlying().(*types.Struct)
-	if pkg == nil || a.loaded[pkg.Path()] || !ok || named.TypeParams().Len() > 0 {
-		return false
-	}
-	if method(named, "validate") != nil {
-		return true
-	}
-	for i := range st.NumFields() {
-		if tag, ok := reflect.StructTag(st.Tag(i)).Lookup(tagKey); ok && tag != kwSkip {
-			return true
-		}
-	}
-	return false
 }
 
 // holdsValidatable reports whether a value of type t is, points to or holds
@@ -441,7 +441,7 @@ func (a *analyzer) holdsValidatable(t types.Type, depth int) bool {
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Pointer:
-		return a.validatable(u.Elem())
+		return a.holdsValidatable(u.Elem(), depth+1)
 	case *types.Slice:
 		return a.holdsValidatable(u.Elem(), depth+1)
 	case *types.Array:
@@ -457,6 +457,16 @@ func method(named *types.Named, name string) *types.Func {
 	obj, _, _ := types.LookupFieldOrMethod(types.NewPointer(named), true, named.Obj().Pkg(), name)
 	m, _ := obj.(*types.Func)
 	return m
+}
+
+// hasField reports whether st has a field named name.
+func hasField(st *types.Struct, name string) bool {
+	for i := range st.NumFields() {
+		if st.Field(i).Name() == name {
+			return true
+		}
+	}
+	return false
 }
 
 // hasMethod reports whether named declares the method name itself.
@@ -517,7 +527,7 @@ func (a *analyzer) check(t types.Type, levels []level, what string, pos token.Po
 			c.Calls = append(c.Calls, call)
 		}
 	}
-	elem, isContainer := elemType(t)
+	elem, isContainer, viaPtr := elemType(t)
 	switch {
 	case len(levels) > 1 && !isContainer:
 		a.diags.Report(diag.BadTag, pos, "%s: dive applies the next rules to each element of a slice, array or map; %s is not one", what, a.typeString(t))
@@ -525,11 +535,13 @@ func (a *analyzer) check(t types.Type, levels []level, what string, pos token.Po
 		c.Elems = a.check(elem, levels[1:], what+" (each element)", pos)
 	case isContainer && a.holdsValidatable(elem, 0):
 		c.Elems = a.check(elem, nil, what, pos)
-	default:
-		c.Validate = a.validatable(t)
-		if p, ok := t.Underlying().(*types.Pointer); ok && !c.Validate {
-			c.Validate = a.validatable(p.Elem())
-		}
+	}
+	c.ElemsPtr = c.Elems != nil && viaPtr
+	// The value itself, or what it points to, after its elements: a named
+	// slice may check them together (no duplicates).
+	c.Validate = a.validatable(t)
+	if p, ok := t.Underlying().(*types.Pointer); ok && !c.Validate {
+		c.Validate = a.validatable(p.Elem())
 	}
 	return c
 }
@@ -537,12 +549,26 @@ func (a *analyzer) check(t types.Type, levels []level, what string, pos token.Po
 // resolve finds the function of the rule use that accepts a value of type t,
 // or of the type it points to, and checks its arguments.
 func (a *analyzer) resolve(use ruleUse, t types.Type, what string, pos token.Position) *Call {
-	fns := a.rules[use.name]
-	if len(fns) == 0 {
+	all := a.rules[use.name]
+	if len(all) == 0 {
 		d := a.diags.Report(diag.UnknownRule, pos, "%s: unknown rule %s", what, use.name)
 		if s := a.suggest(use.name); s != "" {
 			d.Details = []string{"did you mean " + s + "?"}
 		}
+		return nil
+	}
+	var fns []*Rule
+	var unusable []string
+	for _, r := range all {
+		if why := a.unusable(r); why != "" {
+			unusable = append(unusable, fmt.Sprintf("%s: %s", funcName(r.Func), why))
+		} else {
+			fns = append(fns, r)
+		}
+	}
+	if len(fns) == 0 {
+		d := a.diags.Report(diag.Inaccessible, pos, "%s: rule %s cannot be called from package %s", what, use.name, a.cur.Path())
+		d.Details = unusable
 		return nil
 	}
 	type match struct {
@@ -552,18 +578,28 @@ func (a *analyzer) resolve(use ruleUse, t types.Type, what string, pos token.Pos
 	find := func(t types.Type) []match {
 		var out []match
 		for _, r := range fns {
-			if !r.Func.Exported() && r.Func.Pkg() != a.cur {
-				continue // the generated code could not call it
-			}
 			if sig, ok := accepts(r.Func, t); ok {
 				out = append(out, match{r, sig})
 			}
 		}
 		return out
 	}
+	// A rule applies to a pointer, or else to the value it points to: also
+	// when the pointer is accepted but the arguments are not (eq=5 on *int).
 	matches, deref := find(t), false
-	if p, ok := t.Underlying().(*types.Pointer); ok && len(matches) == 0 {
-		matches, deref = find(p.Elem()), true
+	var args []string
+	var argErr error
+	if len(matches) == 1 {
+		args, argErr = literals(matches[0].sig, use.args)
+	}
+	if p, ok := t.Underlying().(*types.Pointer); ok && (len(matches) == 0 || len(matches) == 1 && argErr != nil) {
+		if em := find(p.Elem()); len(em) == 1 {
+			if eargs, err := literals(em[0].sig, use.args); err == nil || len(matches) == 0 {
+				matches, deref, args, argErr = em, true, eargs, err
+			}
+		} else if len(matches) == 0 {
+			matches, deref = em, true
+		}
 	}
 	switch len(matches) {
 	case 0:
@@ -580,13 +616,45 @@ func (a *analyzer) resolve(use ruleUse, t types.Type, what string, pos token.Pos
 		}
 		return nil
 	}
-	m := matches[0]
-	args, err := literals(m.sig, use.args)
-	if err != nil {
-		a.diags.Report(diag.BadArgs, pos, "%s: %s: %v", what, use, err)
+	if argErr != nil {
+		a.diags.Report(diag.BadArgs, pos, "%s: %s: %v", what, use, argErr)
 		return nil
 	}
-	return &Call{Rule: m.r, Name: use.name, Params: use.args, Args: args, Deref: deref}
+	return &Call{Rule: matches[0].r, Name: use.name, Params: use.args, Args: args, Deref: deref}
+}
+
+// unusable says why the code generated for package a.cur cannot call rule
+// r, or returns "".
+func (a *analyzer) unusable(r *Rule) string {
+	pkg := r.Func.Pkg()
+	switch {
+	case pkg == a.cur:
+		return ""
+	case !r.Func.Exported():
+		return "it is unexported; export it to use it from other packages"
+	case pkg.Name() == "main":
+		return "it is in a main package, which cannot be imported; move it to another package"
+	case !importable(pkg.Path(), a.cur.Path()):
+		return fmt.Sprintf("it is in an internal package that %s cannot import", a.cur.Path())
+	case a.deps[pkg.Path()][a.cur.Path()]:
+		return fmt.Sprintf("its package imports %s, so importing it would make a cycle; move the rule to a package that does not", a.cur.Path())
+	}
+	return ""
+}
+
+// importable reports whether package from may import path, which may be
+// internal: only packages under the parent of internal may.
+func importable(path, from string) bool {
+	for _, marker := range []string{"/internal/", "/internal"} {
+		if i := strings.LastIndex(path, marker); i >= 0 && (marker == "/internal/" || strings.HasSuffix(path, marker)) {
+			parent := path[:i]
+			return from == parent || strings.HasPrefix(from, parent+"/")
+		}
+	}
+	if strings.HasPrefix(path, "internal/") || path == "internal" {
+		return false
+	}
+	return true
 }
 
 // typeString writes t as the package being analyzed sees it.
@@ -610,7 +678,7 @@ func funcName(fn *types.Func) string { return fn.Pkg().Name() + "." + fn.Name() 
 // suggest returns the known rule closest to name, if one is close.
 func (a *analyzer) suggest(name string) string {
 	best, bestDist := "", 3
-	for _, known := range slices.Sorted(mapsKeys(a.rules)) {
+	for _, known := range slices.Sorted(maps.Keys(a.rules)) {
 		if d := levenshtein(name, known); d < bestDist {
 			best, bestDist = known, d
 		}
@@ -633,16 +701,23 @@ func jsonName(f *types.Var, tag string) string {
 }
 
 // elemType returns the type of the elements of a slice, array or map.
-func elemType(t types.Type) (types.Type, bool) {
+func elemType(t types.Type) (elem types.Type, ok, viaPtr bool) {
+	if p, isPtr := t.Underlying().(*types.Pointer); isPtr {
+		if _, twice := p.Elem().Underlying().(*types.Pointer); twice {
+			return nil, false, false
+		}
+		elem, ok, _ = elemType(p.Elem())
+		return elem, ok, ok
+	}
 	switch u := t.Underlying().(type) {
 	case *types.Slice:
-		return u.Elem(), true
+		return u.Elem(), true, false
 	case *types.Array:
-		return u.Elem(), true
+		return u.Elem(), true, false
 	case *types.Map:
-		return u.Elem(), true
+		return u.Elem(), true, false
 	}
-	return nil, false
+	return nil, false, false
 }
 
 // zeroKind returns how to find the zero value of t, or 0 if there is no

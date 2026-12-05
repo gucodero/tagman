@@ -21,12 +21,9 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
-	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,8 +73,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	cfg := generator.Config{Dir: cwd, Patterns: fs.Args()}
-	if *tags != "" {
-		cfg.Tags = strings.Split(*tags, ",")
+	for t := range strings.SplitSeq(*tags, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			cfg.Tags = append(cfg.Tags, t)
+		}
 	}
 	res, err := generator.Run(cfg)
 	if err != nil {
@@ -107,26 +106,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	case *check:
-		status := 0
-		for _, f := range res.Files {
-			current, err := os.ReadFile(f.Path)
-			switch {
-			case f.Source == nil && err == nil:
-				fmt.Fprintf(stderr, "tagman: %s is no longer generated; run go generate to remove it\n", rel(f.Path))
-				status = 1
-			case f.Source == nil:
-			case errors.Is(err, iofs.ErrNotExist):
-				fmt.Fprintf(stderr, "tagman: %s does not exist; run go generate\n", rel(f.Path))
-				status = 1
-			case err != nil:
-				fmt.Fprintln(stderr, "tagman:", err)
-				status = 1
-			case !bytes.Equal(current, f.Source):
-				fmt.Fprintf(stderr, "tagman: %s is out of date; run go generate\n", rel(f.Path))
-				status = 1
+		statuses, err := res.Check()
+		if err != nil {
+			fmt.Fprintln(stderr, "tagman:", err)
+			return 1
+		}
+		for _, st := range statuses {
+			switch st.Status {
+			case generator.Stale:
+				fmt.Fprintf(stderr, "tagman: %s is no longer generated; run go generate to remove it\n", rel(st.Path))
+			case generator.Missing:
+				fmt.Fprintf(stderr, "tagman: %s does not exist; run go generate\n", rel(st.Path))
+			default:
+				fmt.Fprintf(stderr, "tagman: %s is out of date; run go generate\n", rel(st.Path))
 			}
 		}
-		return status
+		if len(statuses) > 0 {
+			return 1
+		}
+		return 0
 	default:
 		if err := res.Write(); err != nil {
 			fmt.Fprintln(stderr, "tagman:", err)

@@ -55,6 +55,64 @@ func accepts(fn *types.Func, t types.Type) (*types.Signature, bool) {
 	return isig, types.AssignableTo(t, isig.Params().At(0).Type())
 }
 
+// uninferable returns a type parameter of sig that the value of a field does
+// not determine: one that the first parameter does not mention, directly or
+// through the core types of constraints (E in S ~[]E). accepts cannot call
+// such a rule.
+func uninferable(sig *types.Signature) *types.TypeParam {
+	tparams := sig.TypeParams()
+	known := make(map[*types.TypeParam]bool)
+	mark := func(t types.Type) {
+		for tp := range tparams.TypeParams() {
+			if mentions(t, tp) {
+				known[tp] = true
+			}
+		}
+	}
+	mark(sig.Params().At(0).Type())
+	for changed := true; changed; {
+		changed = false
+		for tp := range tparams.TypeParams() {
+			if core := coreTerm(tp); known[tp] && core != nil {
+				before := len(known)
+				mark(core)
+				changed = changed || len(known) != before
+			}
+		}
+	}
+	for tp := range tparams.TypeParams() {
+		if !known[tp] {
+			return tp
+		}
+	}
+	return nil
+}
+
+// mentions reports whether t refers to the type parameter tp.
+func mentions(t types.Type, tp *types.TypeParam) bool {
+	switch t := t.(type) {
+	case *types.TypeParam:
+		return t == tp
+	case *types.Pointer:
+		return mentions(t.Elem(), tp)
+	case *types.Slice:
+		return mentions(t.Elem(), tp)
+	case *types.Array:
+		return mentions(t.Elem(), tp)
+	case *types.Map:
+		return mentions(t.Key(), tp) || mentions(t.Elem(), tp)
+	case *types.Chan:
+		return mentions(t.Elem(), tp)
+	case *types.Named:
+		for a := range t.TypeArgs().Types() {
+			if mentions(a, tp) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // unify matches p, a type that may mention type parameters, with t, and
 // records the type parameters it binds. A type literal in p matches the
 // underlying type of t, as in inference.

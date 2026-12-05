@@ -10,8 +10,9 @@ Guía breve para agentes que usan tagman en un proyecto o trabajan en este repo.
 - Una regla nueva es una función `//tagman:rule nombre` cuyo primer parámetro es el valor
   y los demás, los argumentos del tag; devuelve `error`.
 - Tras cambiar tags o reglas: `go generate ./...` (o `go run github.com/gucodero/tagman/cmd/tagman ./...`).
-  En CI: `tagman -check ./...`.
-- Cada error trae un código `TMxxx`; `tagman -explain TMxxx` lo explica. La tabla está en el README.
+  En CI: `go run github.com/gucodero/tagman/cmd/tagman -check ./...`.
+- Cada error trae un código `TMxxx`; `go run github.com/gucodero/tagman/cmd/tagman -explain TMxxx`
+  lo explica. La tabla está en el README.
 - No edites `tagman_gen.go`: se regenera.
 
 ## Trabajar en este repo

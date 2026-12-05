@@ -73,6 +73,8 @@ func TestRules(t *testing.T) {
 		{"numeric int", Numeric("42"), true},
 		{"numeric exponent", Numeric("1e5"), false},
 		{"numeric nan", Numeric("NaN"), false},
+		{"numeric two signs", Numeric("-+3"), false},
+		{"numeric plus", Numeric("+3"), true},
 		{"numeric dot only", Numeric("3."), false},
 		{"lowercase", Lowercase("abc-1"), true},
 		{"lowercase upper", Lowercase("aBc"), false},
