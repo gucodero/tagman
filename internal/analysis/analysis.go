@@ -45,6 +45,9 @@ type Config struct {
 	// Overlay holds files that are not written yet, by path, as the go
 	// command's overlay does: the output of a generator that ran before.
 	Overlay map[string][]byte
+	// Pending reports whether an identifier that nothing declares is one
+	// that a generator declares after tagman: see IsPending. It may be nil.
+	Pending func(name string) bool
 }
 
 // Program is what tagman generates code for.
@@ -152,7 +155,7 @@ func Load(cfg Config) (*Program, diag.List, error) {
 	if err != nil || l == nil || diags.HasErrors() {
 		return nil, diags, err
 	}
-	a := &analyzer{rules: make(map[string][]*Rule), diags: &diags, deps: l.deps}
+	a := &analyzer{rules: make(map[string][]*Rule), diags: &diags, deps: l.deps, pending: cfg.Pending != nil}
 	// Problems in context packages are reported when tagman runs on them.
 	var quiet diag.List
 	a.collectRules(l.builtin, true, a.diags)
@@ -202,6 +205,9 @@ type analyzer struct {
 	// cur is the package of the struct being analyzed, whose generated code
 	// can call its unexported rules.
 	cur *types.Package
+	// pending is set when the packages may use identifiers that a later
+	// generator declares, which leave invalid types: see unknown.
+	pending bool
 }
 
 var ruleNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -260,6 +266,11 @@ func (a *analyzer) checkRule(pkg *packages.Package, fn *types.Func, name string)
 	sig := fn.Type().(*types.Signature)
 	pos := pkg.Fset.Position(fn.Pos())
 	res := sig.Results()
+	if a.unknown(sig) {
+		d := a.diags.Report(diag.PendingType, pos, "rule %s (%s): its signature uses an identifier that is not declared yet, so tagman cannot tell which fields the rule accepts", name, fn.Name())
+		d.Details = []string{pendingHelp, "declare the types of the rule in a file that is not generated"}
+		return false
+	}
 	switch {
 	case sig.Params().Len() == 0:
 		a.diags.Report(diag.BadRule, pos, "rule %s (%s) takes no parameters; its first parameter is the value of the field", name, fn.Name())
@@ -506,6 +517,11 @@ func (a *analyzer) analyzeStruct(c *candidate) *Struct {
 			}
 		}
 		what := fmt.Sprintf("field %s of %s", f.Name(), c.tn.Name())
+		if c.tagged[i] && a.unknown(f.Type()) {
+			d := a.diags.Report(diag.PendingType, pos(i), "%s: its type uses an identifier that is not declared yet, so tagman cannot tell which rules it accepts", what)
+			d.Details = []string{pendingHelp, "check the field in a method validate() error instead of a tag, or declare its type in a file that is not generated"}
+			continue
+		}
 		check := a.check(f.Type(), levels, what, pos(i))
 		if check.empty() {
 			continue

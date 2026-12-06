@@ -155,7 +155,7 @@ func load(cfg Config, diags *diag.List) (*loaded, error) {
 		d.Details = []string{"add tagman to the module: go get github.com/gucodero/tagman"}
 		return nil, nil
 	}
-	collectLoadErrors(append(slices.Clone(l.user), l.context...), diags)
+	collectLoadErrors(append(slices.Clone(l.user), l.context...), cfg.Pending, diags)
 	return l, nil
 }
 
