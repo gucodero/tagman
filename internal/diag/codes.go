@@ -15,6 +15,7 @@ const (
 	CompileError     Code = "TM001"
 	NoPackages       Code = "TM002"
 	NoRules          Code = "TM003"
+	PendingType      Code = "TM004"
 	BadRule          Code = "TM101"
 	BadDirective     Code = "TM102"
 	RuleRedeclared   Code = "TM103"
@@ -48,6 +49,7 @@ var registry = []Info{
 	{CompileError, Error, "El código no compila"},
 	{NoPackages, Error, "Ningún paquete coincide con los patrones"},
 	{NoRules, Error, "No se pudo cargar github.com/gucodero/tagman/rules"},
+	{PendingType, Error, "Un tipo que tagman necesita lo declara un generador que corre después"},
 	{BadRule, Error, "Una función //tagman:rule tiene una firma inválida"},
 	{BadDirective, Error, "Directiva //tagman mal escrita o fuera de lugar"},
 	{RuleRedeclared, Error, "Una regla propia usa el nombre de una regla incluida"},

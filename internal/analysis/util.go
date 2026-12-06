@@ -153,8 +153,9 @@ func conditional(path string) bool {
 }
 
 // collectLoadErrors reports the errors of loading pkgs, except calls of
-// Validate methods that tagman has not generated yet.
-func collectLoadErrors(pkgs []*packages.Package, diags *diag.List) {
+// Validate methods that tagman has not generated yet and, with pending, uses
+// of the identifiers that a later generator declares.
+func collectLoadErrors(pkgs []*packages.Package, pending func(name string) bool, diags *diag.List) {
 	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
 		for _, e := range pkg.Errors {
 			if e.Kind == packages.TypeError && refersToValidate(e.Msg) {
@@ -162,6 +163,9 @@ func collectLoadErrors(pkgs []*packages.Package, diags *diag.List) {
 			}
 			if e.Kind == packages.ListError && strings.HasPrefix(e.Msg, "# ") {
 				continue // compiler output, repeated as type errors
+			}
+			if IsPending(e, pending) {
+				continue // left to whoever runs the generator that declares it
 			}
 			diags.Report(diag.CompileError, ParsePos(e.Pos), "%s", e.Msg)
 		}

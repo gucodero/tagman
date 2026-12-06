@@ -3,7 +3,7 @@
 Validación de structs en Go por **tags** y **generación de código**: sin
 reflection en runtime, y con reglas propias que se escriben como funciones.
 
-> **Estado: v0.2, antes de 1.0: la API puede cambiar entre versiones menores**
+> **Estado: v0.3, antes de 1.0: la API puede cambiar entre versiones menores**
 > (ver [Cambios incompatibles](#cambios-incompatibles)). Forma parte de la familia de
 > [newman](https://github.com/gucodero/newman) (inyección de dependencias) y
 > [netman](https://github.com/gucodero/netman) (framework HTTP), pero no depende
@@ -255,7 +255,38 @@ err = res.Write()        // o res.Check(), como -check
 `Config.Overlay` son archivos que todavía no existen en disco (los de un
 generador anterior), `NoVerify` deja la compilación de prueba para quien
 orquesta, y `res.Program` es lo mismo que imprime `-inspect`. Los
-`Diagnostic` tienen la forma JSON de los de newman.
+`Diagnostic` tienen la forma JSON de los de newman. `gen.Filename`,
+`gen.Header` y `gen.IsGenerated` dicen cuál es el archivo de tagman en un
+paquete y si un archivo lo generó tagman.
+
+`Config.Pending` es para cuando tagman corre **antes** que otro generador y el
+código ya usa lo que ese va a declarar. netman le pasa la aplicación sin los
+archivos de newman, que pueden haber quedado viejos y newman regenera después:
+sin `Pending`, un `newmanStart()` en `main` detiene todo con
+`undefined: newmanStart` (TM001).
+
+```go
+gen.Config{Dir: dir, NoVerify: true, Pending: func(name string) bool {
+	return esDeNewman(name) // "newmanStart", "newmanInstance", "users.NewController"
+}}
+```
+
+- tagman deja de informar solo los errores `undefined: <nombre>` de los
+  nombres que la función acepta, al analizar y al verificar; cualquier otro
+  error sigue siendo TM001. El nombre llega como lo escribe el compilador:
+  solo, o con el nombre que ese archivo le da al paquete cuando es de otro
+  (`users.NewController`).
+- Quien la usa compila los paquetes cuando ya corrieron todos los generadores:
+  tagman no distingue un identificador pendiente de uno mal escrito que la
+  función acepte.
+- Un campo con tag cuyo tipo usa un identificador pendiente es un error
+  (TM004), y también una regla con uno en su firma: tagman no conoce el tipo
+  y no puede elegir las funciones de las reglas. Sin tag, ese campo no se
+  valida.
+- Lo que el compilador deduce de un tipo pendiente sí se informa. Es poco
+  común: usar un campo o un método que un struct recibe de un tipo pendiente
+  embebido, o un import que solo aparece como argumento de un tipo genérico
+  pendiente.
 
 ### Límites
 
@@ -287,6 +318,7 @@ signup.go:12:2: tagman: field Age of SignUp: rule email does not accept int (TM2
 | TM001 | El código no compila |
 | TM002 | Ningún paquete coincide con los patrones |
 | TM003 | No se pudo cargar github.com/gucodero/tagman/rules |
+| TM004 | Un tipo que tagman necesita lo declara un generador que corre después |
 | TM101 | Una función //tagman:rule tiene una firma inválida |
 | TM102 | Directiva //tagman mal escrita o fuera de lugar |
 | TM103 | Una regla propia usa el nombre de una regla incluida |

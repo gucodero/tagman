@@ -29,8 +29,18 @@ import (
 	"github.com/gucodero/tagman/internal/diag"
 )
 
-// Filename is the name of the generated file of each package.
-const Filename = analysis.Filename
+const (
+	// Filename is the name of the generated file of each package.
+	Filename = analysis.Filename
+	// Header is the first line of every generated file.
+	Header = analysis.Header
+)
+
+// IsGenerated reports whether src is the source of a file that tagman
+// generated: it starts with the line Header. A file named Filename for
+// which it holds is one that tagman overwrites, removes, and leaves out
+// while it analyzes.
+func IsGenerated(src []byte) bool { return analysis.IsGenerated(src) }
 
 // Config says what to analyze.
 type Config struct {
@@ -47,6 +57,22 @@ type Config struct {
 	// NoVerify skips compiling the packages with the generated code, for a
 	// caller that compiles once after all of its generators.
 	NoVerify bool
+	// Pending reports whether name, an identifier that the code uses and
+	// nothing declares yet, is declared by a file that another generator
+	// writes after tagman. The "undefined" errors of the names it accepts
+	// are not reported, while analyzing or verifying; every other error is,
+	// as with nil, which accepts none. name is as the compiler writes it:
+	// alone ("newmanStart") or, for an identifier of another package, after
+	// the name that the file gives to that package ("users.NewController").
+	// It may be called more than once for a name.
+	//
+	// It is for a program that runs tagman before the generator that
+	// declares those identifiers, and compiles the packages once all of
+	// them ran: tagman cannot tell a pending identifier from a misspelled
+	// one that Pending accepts. A field with a validate tag whose type uses
+	// a pending identifier is an error (TM004), because tagman does not
+	// know the type yet; without a tag, the field is not validated.
+	Pending func(name string) bool
 }
 
 // File is a file that tagman writes, or removes when Source is nil: a
@@ -110,7 +136,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		cfg.Dir = wd
 	}
 	prog, diags, err := analysis.Load(analysis.Config{
-		Context: ctx, Dir: cfg.Dir, Patterns: cfg.Patterns, Tags: cfg.Tags, Overlay: cfg.Overlay,
+		Context: ctx, Dir: cfg.Dir, Patterns: cfg.Patterns, Tags: cfg.Tags, Overlay: cfg.Overlay, Pending: cfg.Pending,
 	})
 	if ctx.Err() != nil {
 		return nil, ctx.Err() // go/packages does not always wrap it
@@ -153,7 +179,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 	if !cfg.NoVerify {
-		vdiags, err := verify(ctx, cfg.Dir, prog, files)
+		vdiags, err := verify(ctx, cfg.Dir, prog, files, cfg.Pending)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -174,9 +200,10 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 // verify type-checks the packages with their new tagman_gen.go, as the build
 // will see them. An error in a generated file is a bug of tagman; one about
 // Validate in the user's code is a wrong use of it, which loading tolerated
-// while the methods did not exist yet. Other errors are left to the build:
-// they may name code that another generator writes later.
-func verify(ctx context.Context, dir string, prog *analysis.Program, files []File) (diag.List, error) {
+// while the methods did not exist yet, unless it is about an identifier that
+// pending accepts, as when loading. Other errors are left to the build: they
+// may name code that another generator writes later.
+func verify(ctx context.Context, dir string, prog *analysis.Program, files []File, pending func(name string) bool) (diag.List, error) {
 	// The overlay of the run, with the files of tagman blanked: those of
 	// packages that no longer get one stay so.
 	overlay := maps.Clone(prog.Overlay)
@@ -226,6 +253,8 @@ func verify(ctx context.Context, dir string, prog *analysis.Program, files []Fil
 			case generated[pos.Filename]:
 				d := diags.Report(diag.Internal, pos, "the generated code does not compile: %s", e.Msg)
 				d.Details = []string{"this is a bug in tagman; please report it with the code that produces it"}
+			case analysis.IsPending(e, pending):
+				// "undefined: NewValidator", of a later generator.
 			case strings.Contains(e.Msg, "Validate"):
 				diags.Report(diag.CompileError, pos, "%s", e.Msg)
 			}
